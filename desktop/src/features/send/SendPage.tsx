@@ -52,6 +52,9 @@ function isSubagent(conversation: ConversationEntry) {
   return Boolean(conversation.classification && !conversation.classification.fork_only);
 }
 
+const segmentedRollout =
+  /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}[_-]([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
+
 export default function SendPage({
   headingRef,
   inventory,
@@ -128,7 +131,20 @@ export default function SendPage({
         id = source;
       }
     }
-    return { cycle, missing: [...required].map((id) => ({ id, item: byId.get(id) })) };
+    const unmatched = new Set([...required].filter((id) => !byId.has(id)));
+    const matchedRollouts = new Set<string>();
+    if (unmatched.size) {
+      for (const file of inventory?.conversation_paths ?? []) {
+        const name = file.split(/[\\/]/).at(-1) ?? "";
+        const rolloutId = segmentedRollout.exec(name)?.[1].toLowerCase();
+        if (rolloutId && unmatched.delete(rolloutId)) matchedRollouts.add(rolloutId);
+        if (!unmatched.size) break;
+      }
+    }
+    return {
+      cycle,
+      missing: [...required].map((id) => ({ id, item: byId.get(id), hasMatchingRollout: matchedRollouts.has(id) })),
+    };
   }, [inventory, conversations]);
   const hasSelectableContent = Boolean(
     inventory &&
@@ -642,8 +658,13 @@ export default function SendPage({
           <strong>{t("需要一起迁移的原对话")}</strong>
           <p>{t("所选分叉对话引用了原对话的历史。请确认下面的内容可以一起带走；未勾选前不会打包。")}</p>
           <ul>
-            {dependencies.missing.map(({ id, item }) => (
-              <li key={id}>{item?.title ?? id}{!item && ` · ${t("源记录未找到，请保留旧电脑数据")}`}</li>
+            {dependencies.missing.map(({ id, item, hasMatchingRollout }) => (
+              <li key={id}>
+                {item?.title ?? id}
+                {!item && ` · ${t(hasMatchingRollout
+                  ? "找到文件名匹配的历史片段，暂无法随对话导出。请保留原文件。"
+                  : "源记录未找到，请保留旧电脑数据")}`}
+              </li>
             ))}
           </ul>
           {dependencies.cycle && (
