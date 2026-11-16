@@ -88,6 +88,7 @@ describe("Compressed rollout recognition", () => {
     await userEvent.click(await screen.findByRole("button", { name: "前往导出" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
     expect(screen.getByText("对话依赖形成循环，请保留源文件并联系支持。")).toBeVisible();
+    expect(screen.getByText(`${first.task_id} → ${second.task_id} → ${first.task_id}`)).toBeVisible();
     expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "继续" })).toHaveAccessibleDescription(
       "对话依赖形成循环，暂时无法导出。 查看原因",

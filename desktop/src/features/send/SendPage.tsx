@@ -108,12 +108,18 @@ export default function SendPage({
     const byId = new Map(inventory?.conversations.map((item) => [item.task_id, item]));
     const required = new Set<string>();
     const checked = new Set<string>();
-    let cycle = false;
+    let cycle: string[] | null = null;
     for (const selected of conversations) {
       const path = new Set<string>();
       let id: string | null | undefined = selected;
       while (id) {
-        if (path.has(id)) { cycle = true; break; }
+        if (path.has(id)) {
+          if (!cycle) {
+            const visited = [...path];
+            cycle = [...visited.slice(visited.indexOf(id)), id];
+          }
+          break;
+        }
         if (checked.has(id)) break;
         path.add(id);
         checked.add(id);
@@ -640,7 +646,14 @@ export default function SendPage({
               <li key={id}>{item?.title ?? id}{!item && ` · ${t("源记录未找到，请保留旧电脑数据")}`}</li>
             ))}
           </ul>
-          {dependencies.cycle && <p>{t("对话依赖形成循环，请保留源文件并联系支持。")}</p>}
+          {dependencies.cycle && (
+            <>
+              <p>{t("对话依赖形成循环，请保留源文件并联系支持。")}</p>
+              <p className="lineage-cycle-ids">
+                {t("首组循环的会话 ID")} <code>{dependencies.cycle.join(" → ")}</code>
+              </p>
+            </>
+          )}
           {dependencies.missing.some(({ item }) => item && !isUnsupportedConversation(item, inventory?.unsupported_conversation_paths)) && (
             <button className="secondary-button" onClick={() => {
               const next = new Set(conversations);
