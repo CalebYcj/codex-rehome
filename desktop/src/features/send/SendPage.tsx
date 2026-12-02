@@ -22,7 +22,7 @@ import {
 
 import StepBar from "../../components/StepBar";
 import SelectionCheckbox from "../../components/SelectionCheckbox";
-import { createPackage, openPath } from "../../lib/api";
+import { createPackage, openPath, type ExportStage } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import SupportPanel from "../support/SupportPanel";
 import {
@@ -55,6 +55,14 @@ function isSubagent(conversation: ConversationEntry) {
 const segmentedRollout =
   /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}[_-]([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
 
+const exportStageLabels = {
+  choosing: "请选择迁移包的保存位置。",
+  preparing: "正在检查所选内容",
+  staging: "正在整理迁移内容",
+  writing: "正在写入迁移包",
+  verifying: "正在校验迁移包",
+} as const;
+
 export default function SendPage({
   headingRef,
   inventory,
@@ -72,7 +80,8 @@ export default function SendPage({
   const [plugins, setPlugins] = useState<Set<string>>(new Set());
   const [images, setImages] = useState<Set<string>>(new Set());
   const [report, setReport] = useState<CreatePackageReport | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [exportStage, setExportStage] = useState<ExportStage | "choosing" | null>(null);
+  const busy = exportStage !== null;
   const [error, setError] = useState<string | null>(null);
   const [supportId, setSupportId] = useState<string | null>(null);
 
@@ -254,16 +263,19 @@ export default function SendPage({
     if (!inventory || !canCreate) return;
     setError(null);
     setSupportId(null);
-    setBusy(true);
+    setExportStage("choosing");
     onOperationStart();
     try {
-      const created = await createPackage({
-        project_ids: [...projects],
-        conversation_ids: [...conversations],
-        skill_ids: [...skills],
-        plugin_ids: [...plugins],
-        generated_image_ids: [...images],
-      });
+      const created = await createPackage(
+        {
+          project_ids: [...projects],
+          conversation_ids: [...conversations],
+          skill_ids: [...skills],
+          plugin_ids: [...plugins],
+          generated_image_ids: [...images],
+        },
+        setExportStage,
+      );
       if (created) {
         setReport(created);
       }
@@ -309,7 +321,7 @@ export default function SendPage({
         setError(message);
       }
     } finally {
-      setBusy(false);
+      setExportStage(null);
       onOperationEnd();
     }
   }
@@ -344,7 +356,7 @@ export default function SendPage({
       skills: skills.size,
     },
   );
-  if (busy)
+  if (exportStage)
     return (
       <div className="page processing-page" aria-busy="true">
         <LoaderCircle className="processing-icon spin" aria-hidden="true" />
@@ -352,7 +364,7 @@ export default function SendPage({
           {t("正在创建迁移包")}
         </h1>
         <p role="status">
-          {t("正在创建迁移包。内容较多时可能需要几分钟，请保持 ReHome 打开。")}
+          {t(exportStageLabels[exportStage])}
         </p>
         <p className="muted">{summary}</p>
       </div>

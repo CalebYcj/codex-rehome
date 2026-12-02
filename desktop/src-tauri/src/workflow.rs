@@ -10,8 +10,8 @@ use crate::core::{
         TransactionSummary,
     },
     package::{
-        create_package_replacing as core_create_package_replacing,
-        inspect_package as core_inspect_package,
+        create_package_replacing_observed as core_create_package_replacing,
+        inspect_package as core_inspect_package, ExportStage,
     },
     planner::build_restore_plan_with_conflict_resolution as core_build_restore_plan,
     restore::{
@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{ipc::Channel, AppHandle, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
@@ -461,6 +461,7 @@ pub async fn create_package(
     window: WebviewWindow,
     state: State<'_, WorkflowState>,
     selection: CreatePackageSelection,
+    progress: Channel<ExportStage>,
 ) -> Result<Option<CreatedPackage>, SupportFailure> {
     let state = state.inner().clone();
     run_supported(Stage::Export, state.support.clone(), move |snapshot| {
@@ -475,6 +476,10 @@ pub async fn create_package(
         else {
             return Ok(None);
         };
+        let on_stage = |stage| {
+            let _ = progress.send(stage);
+        };
+        on_stage(ExportStage::Preparing);
         let output_path = canonical_save_path(selected)?;
         snapshot.package_path = Some(output_path.clone());
         let inventory = core_discover_codex(None)?;
@@ -482,7 +487,8 @@ pub async fn create_package(
         snapshot.source_os = Some(inventory.source_os);
         let request = resolve_create_package_request(&inventory, selection, output_path)?;
         // The native save dialog only returns an existing filename after the user confirms replace.
-        let report = core_create_package_replacing(request)?;
+        let report = core_create_package_replacing(request, on_stage)?;
+        on_stage(ExportStage::Verifying);
         let preview = core_inspect_package(&report.package_path)?;
         let canonical = canonical_existing_file(&report.package_path)?;
         let reveal_id = state.grant_inspected_package(canonical, preview.archive_hash.clone())?;

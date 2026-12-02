@@ -370,8 +370,11 @@ const english: Record<string, string> = {
   "ReHome 迁移包": "ReHome migration package",
   "通过系统窗口选择 .rehome 文件的保存位置":
     "Choose where to save the .rehome file in the system dialog",
-  "正在创建迁移包。内容较多时可能需要几分钟，请保持 ReHome 打开。":
-    "Creating the package. Large selections may take a few minutes; keep ReHome open.",
+  "请选择迁移包的保存位置。": "Choose where to save the migration package.",
+  正在检查所选内容: "Checking your selection",
+  正在整理迁移内容: "Preparing files and conversations",
+  正在写入迁移包: "Writing the migration package",
+  正在校验迁移包: "Verifying the migration package",
   "选择已完成，可以创建迁移包":
     "Selection complete. The package is ready to create.",
   请选择需要迁移的内容: "Select content to migrate",
