@@ -119,26 +119,39 @@ export default function SendPage({
   const dependencies = useMemo(() => {
     const byId = new Map(inventory?.conversations.map((item) => [item.task_id, item]));
     const required = new Set<string>();
-    const checked = new Set<string>();
+    const blockedById = new Map<string, boolean>();
+    const blockedSelections: string[] = [];
     let cycle: string[] | null = null;
     for (const selected of conversations) {
       const path = new Set<string>();
       let id: string | null | undefined = selected;
+      let blocked = false;
       while (id) {
         if (path.has(id)) {
+          blocked = true;
           if (!cycle) {
             const visited = [...path];
             cycle = [...visited.slice(visited.indexOf(id)), id];
           }
           break;
         }
-        if (checked.has(id)) break;
+        const previouslyBlocked = blockedById.get(id);
+        if (previouslyBlocked !== undefined) {
+          blocked = previouslyBlocked;
+          break;
+        }
         path.add(id);
-        checked.add(id);
-        const source: string | null | undefined = byId.get(id)?.classification?.required_source_id;
+        const item = byId.get(id);
+        if (!item || isUnsupportedConversation(item, inventory?.unsupported_conversation_paths)) {
+          blocked = true;
+          break;
+        }
+        const source: string | null | undefined = item.classification?.required_source_id;
         if (source && !conversations.has(source)) required.add(source);
         id = source;
       }
+      for (const visited of path) blockedById.set(visited, blocked);
+      if (blocked) blockedSelections.push(selected);
     }
     const unmatched = new Set([...required].filter((id) => !byId.has(id)));
     const matchedRollouts = new Set<string>();
@@ -152,6 +165,7 @@ export default function SendPage({
     }
     return {
       cycle,
+      blockedSelections,
       missing: [...required].map((id) => ({ id, item: byId.get(id), hasMatchingRollout: matchedRollouts.has(id) })),
     };
   }, [inventory, conversations]);
@@ -695,6 +709,15 @@ export default function SendPage({
               }
               setConversations(next);
             }}>{t("勾选这些原对话")}</button>
+          )}
+          {dependencies.blockedSelections.length > 0 && (
+            <button className="secondary-button" onClick={() => {
+              const next = new Set(conversations);
+              for (const id of dependencies.blockedSelections) next.delete(id);
+              setConversations(next);
+            }}>
+              {t("取消选择 {count} 条受阻对话", { count: dependencies.blockedSelections.length })}
+            </button>
           )}
         </section>
       )}

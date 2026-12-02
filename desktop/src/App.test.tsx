@@ -340,6 +340,48 @@ describe("ReHome Desktop workflows", () => {
     );
   });
 
+  it("can remove only conversations blocked by missing or cyclic history", async () => {
+    const user = userEvent.setup();
+    const base = inventory.conversations[0];
+    const fork = (id: string, source: string) => ({
+      ...base,
+      task_id: id,
+      title: id,
+      classification: {
+        parent_task_id: source,
+        required_source_id: source,
+        fork_only: true,
+        agent_path: null,
+        agent_nickname: null,
+        depth: null,
+      },
+    });
+    const valid = fork("valid-fork", base.task_id);
+    api.discoverCodex.mockResolvedValue({
+      ...inventory,
+      conversations: [
+        base, valid, fork("missing-fork", "missing-source"),
+        fork("cycle-one", "cycle-two"), fork("cycle-two", "cycle-one"),
+        fork("cycle-child", "cycle-one"),
+      ],
+    });
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    await user.click(screen.getByRole("button", { name: "前往导出" }));
+    await user.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "取消选择 4 条受阻对话" }));
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await user.click(screen.getByRole("button", { name: "选择保存位置并创建" }));
+    expect(api.createPackage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project_ids: inventory.projects.map((project) => project.project_id),
+        conversation_ids: [base.task_id, valid.task_id],
+      }),
+      expect.any(Function),
+    );
+  });
+
   it("allows a conversation-only package without selecting project files", async () => {
     const user = userEvent.setup();
     render(<App />);
