@@ -10,8 +10,8 @@ use crate::core::{
         TransactionSummary,
     },
     package::{
-        create_package_replacing as core_create_package_replacing,
-        inspect_package as core_inspect_package,
+        create_package_replacing_observed as core_create_package_replacing,
+        inspect_package as core_inspect_package, ExportStage,
     },
     planner::build_restore_plan_with_conflict_resolution as core_build_restore_plan,
     restore::{
@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{ipc::Channel, AppHandle, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
@@ -145,17 +145,31 @@ struct Timed<T> {
     expires_at: Instant,
 }
 
-struct RestoreLocationGrant {
+#[derive(Clone)]
+pub(crate) struct RestoreLocationGrant {
     package_selection_id: Uuid,
     projects_root: PathBuf,
     backup_root: PathBuf,
 }
 
 #[derive(Clone)]
-struct PackageGrant {
+pub(crate) struct PackageGrant {
     path: PathBuf,
     archive_hash: String,
     file_identity: String,
+}
+
+impl PackageGrant {
+    pub(crate) fn validate_archive(&self, archive_hash: &str) -> Result<(), RehomeError> {
+        validate_package_file_identity(self)?;
+        if !self.archive_hash.eq_ignore_ascii_case(archive_hash) {
+            return Err(selection_failed(
+                ErrorCode::PackageInvalid,
+                "selected package archive hash changed after inspection",
+            ));
+        }
+        Ok(())
+    }
 }
 
 struct RestorePlanGrant {
@@ -252,7 +266,7 @@ impl WorkflowState {
         Ok(id)
     }
 
-    pub(crate) fn resolve_package(&self, id: Uuid) -> Result<PathBuf, RehomeError> {
+    pub(crate) fn resolve_package(&self, id: Uuid) -> Result<PackageGrant, RehomeError> {
         let mut grants = self.grants();
         grants.prune();
         let grant = grants.packages.get(&id).ok_or_else(|| {
@@ -262,30 +276,7 @@ impl WorkflowState {
             )
         })?;
         validate_package_file_identity(&grant.value)?;
-        Ok(grant.value.path.clone())
-    }
-
-    pub(crate) fn validate_package_grant(
-        &self,
-        id: Uuid,
-        archive_hash: &str,
-    ) -> Result<PathBuf, RehomeError> {
-        let mut grants = self.grants();
-        grants.prune();
-        let grant = grants.packages.get(&id).ok_or_else(|| {
-            selection_failed(
-                ErrorCode::PackageInvalid,
-                "package selection expired or was not found",
-            )
-        })?;
-        validate_package_file_identity(&grant.value)?;
-        if !grant.value.archive_hash.eq_ignore_ascii_case(archive_hash) {
-            return Err(selection_failed(
-                ErrorCode::PackageInvalid,
-                "selected package archive hash changed after inspection",
-            ));
-        }
-        Ok(grant.value.path.clone())
+        Ok(grant.value.clone())
     }
 
     pub(crate) fn grant_restore_locations(
@@ -310,7 +301,7 @@ impl WorkflowState {
         &self,
         package_selection_id: Uuid,
         id: Uuid,
-    ) -> Result<(PathBuf, PathBuf), RehomeError> {
+    ) -> Result<RestoreLocationGrant, RehomeError> {
         let mut grants = self.grants();
         grants.prune();
         let grant = grants.restore_locations.get(&id).ok_or_else(|| {
@@ -325,10 +316,7 @@ impl WorkflowState {
                 "restore locations do not belong to the selected package",
             ));
         }
-        Ok((
-            grant.value.projects_root.clone(),
-            grant.value.backup_root.clone(),
-        ))
+        Ok(grant.value.clone())
     }
 
     pub(crate) fn grant_plan(
@@ -461,6 +449,7 @@ pub async fn create_package(
     window: WebviewWindow,
     state: State<'_, WorkflowState>,
     selection: CreatePackageSelection,
+    progress: Channel<ExportStage>,
 ) -> Result<Option<CreatedPackage>, SupportFailure> {
     let state = state.inner().clone();
     run_supported(Stage::Export, state.support.clone(), move |snapshot| {
@@ -475,6 +464,10 @@ pub async fn create_package(
         else {
             return Ok(None);
         };
+        let on_stage = |stage| {
+            let _ = progress.send(stage);
+        };
+        on_stage(ExportStage::Preparing);
         let output_path = canonical_save_path(selected)?;
         snapshot.package_path = Some(output_path.clone());
         let inventory = core_discover_codex(None)?;
@@ -482,7 +475,8 @@ pub async fn create_package(
         snapshot.source_os = Some(inventory.source_os);
         let request = resolve_create_package_request(&inventory, selection, output_path)?;
         // The native save dialog only returns an existing filename after the user confirms replace.
-        let report = core_create_package_replacing(request)?;
+        let report = core_create_package_replacing(request, on_stage)?;
+        on_stage(ExportStage::Verifying);
         let preview = core_inspect_package(&report.package_path)?;
         let canonical = canonical_existing_file(&report.package_path)?;
         let reveal_id = state.grant_inspected_package(canonical, preview.archive_hash.clone())?;
@@ -548,10 +542,12 @@ pub async fn build_restore_plan(
                 package_selection_id,
             } => {
                 snapshot.stage = Stage::Destinations;
-                let package_path = state.resolve_package(package_selection_id)?;
-                let package = core_inspect_package(&package_path)?;
+                // Capture the authorization before the slow read. The idle TTL
+                // limits starting a request, not completing one already in progress.
+                let selected_package = state.resolve_package(package_selection_id)?;
+                let package = core_inspect_package(&selected_package.path)?;
                 support::capture_package(snapshot, &package);
-                state.validate_package_grant(package_selection_id, &package.archive_hash)?;
+                selected_package.validate_archive(&package.archive_hash)?;
                 let inventory = core_discover_codex(None)?;
                 snapshot.codex_home = Some(inventory.codex_home.clone());
                 let projects_root = if package.manifest.projects.is_empty() {
@@ -575,6 +571,10 @@ pub async fn build_restore_plan(
                     projects_root.clone(),
                     backup_root.clone(),
                 );
+                state
+                    .grants()
+                    .packages
+                    .insert(package_selection_id, timed(selected_package));
                 Ok(Some(BuildRestorePlanResponse::Destinations {
                     selection_id,
                     target_codex_home: inventory.codex_home,
@@ -587,12 +587,12 @@ pub async fn build_restore_plan(
                 destination_selection_id,
                 conflict_resolution,
             } => {
-                let package_path = state.resolve_package(package_selection_id)?;
-                let (projects_root, backup_root) = state
+                let selected_package = state.resolve_package(package_selection_id)?;
+                let selected_locations = state
                     .resolve_restore_locations(package_selection_id, destination_selection_id)?;
-                let package = core_inspect_package(&package_path)?;
+                let package = core_inspect_package(&selected_package.path)?;
                 support::capture_package(snapshot, &package);
-                state.validate_package_grant(package_selection_id, &package.archive_hash)?;
+                selected_package.validate_archive(&package.archive_hash)?;
                 let inventory = core_discover_codex(None)?;
                 snapshot.codex_home = Some(inventory.codex_home.clone());
                 let target = TargetInventory {
@@ -606,11 +606,18 @@ pub async fn build_restore_plan(
                 let plan = core_build_restore_plan(
                     &package,
                     &target,
-                    &projects_root,
+                    &selected_locations.projects_root,
                     conflict_resolution,
                 )?;
-                state.grant_plan(plan.plan_id, backup_root)?;
-                if let Some(grant) = state.grants().plans.get_mut(&plan.plan_id) {
+                state.grant_plan(plan.plan_id, selected_locations.backup_root.clone())?;
+                let mut grants = state.grants();
+                grants
+                    .packages
+                    .insert(package_selection_id, timed(selected_package));
+                grants
+                    .restore_locations
+                    .insert(destination_selection_id, timed(selected_locations));
+                if let Some(grant) = grants.plans.get_mut(&plan.plan_id) {
                     grant.value.package_facts = Some((
                         package.manifest.source_os,
                         package.manifest.schema_version,
@@ -1399,6 +1406,26 @@ fn codex_desktop_is_running() -> Result<bool, RehomeError> {
 #[cfg(test)]
 mod grant_tests {
     use super::*;
+
+    #[test]
+    fn a_started_preview_survives_selection_expiry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("selected.rehome");
+        fs::write(&path, b"package fixture").unwrap();
+        let path = fs::canonicalize(path).unwrap();
+        let state = WorkflowState::default();
+        let id = state
+            .grant_inspected_package(path.clone(), "original-hash".into())
+            .unwrap();
+        let selected = state.resolve_package(id).unwrap();
+        assert_eq!(selected.path, path);
+
+        state.grants().packages.get_mut(&id).unwrap().expires_at = Instant::now();
+        state.grants().prune();
+
+        assert!(state.resolve_package(id).is_err());
+        assert!(selected.validate_archive("original-hash").is_ok());
+    }
 
     #[test]
     fn pruning_expired_capabilities_keeps_in_flight_restore_plans() {

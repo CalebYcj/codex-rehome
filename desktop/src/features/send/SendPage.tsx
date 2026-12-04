@@ -22,7 +22,7 @@ import {
 
 import StepBar from "../../components/StepBar";
 import SelectionCheckbox from "../../components/SelectionCheckbox";
-import { createPackage, openPath } from "../../lib/api";
+import { createPackage, openPath, type ExportStage } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import SupportPanel from "../support/SupportPanel";
 import {
@@ -52,6 +52,17 @@ function isSubagent(conversation: ConversationEntry) {
   return Boolean(conversation.classification && !conversation.classification.fork_only);
 }
 
+const segmentedRollout =
+  /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}[_-]([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
+
+const exportStageLabels = {
+  choosing: "请选择迁移包的保存位置。",
+  preparing: "正在检查所选内容",
+  staging: "正在整理迁移内容",
+  writing: "正在写入迁移包",
+  verifying: "正在校验迁移包",
+} as const;
+
 export default function SendPage({
   headingRef,
   inventory,
@@ -69,7 +80,8 @@ export default function SendPage({
   const [plugins, setPlugins] = useState<Set<string>>(new Set());
   const [images, setImages] = useState<Set<string>>(new Set());
   const [report, setReport] = useState<CreatePackageReport | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [exportStage, setExportStage] = useState<ExportStage | "choosing" | null>(null);
+  const busy = exportStage !== null;
   const [error, setError] = useState<string | null>(null);
   const [supportId, setSupportId] = useState<string | null>(null);
 
@@ -107,22 +119,55 @@ export default function SendPage({
   const dependencies = useMemo(() => {
     const byId = new Map(inventory?.conversations.map((item) => [item.task_id, item]));
     const required = new Set<string>();
-    const checked = new Set<string>();
-    let cycle = false;
+    const blockedById = new Map<string, boolean>();
+    const blockedSelections: string[] = [];
+    let cycle: string[] | null = null;
     for (const selected of conversations) {
       const path = new Set<string>();
       let id: string | null | undefined = selected;
+      let blocked = false;
       while (id) {
-        if (path.has(id)) { cycle = true; break; }
-        if (checked.has(id)) break;
+        if (path.has(id)) {
+          blocked = true;
+          if (!cycle) {
+            const visited = [...path];
+            cycle = [...visited.slice(visited.indexOf(id)), id];
+          }
+          break;
+        }
+        const previouslyBlocked = blockedById.get(id);
+        if (previouslyBlocked !== undefined) {
+          blocked = previouslyBlocked;
+          break;
+        }
         path.add(id);
-        checked.add(id);
-        const source: string | null | undefined = byId.get(id)?.classification?.required_source_id;
+        const item = byId.get(id);
+        if (!item || isUnsupportedConversation(item, inventory?.unsupported_conversation_paths)) {
+          blocked = true;
+          break;
+        }
+        const source: string | null | undefined = item.classification?.required_source_id;
         if (source && !conversations.has(source)) required.add(source);
         id = source;
       }
+      for (const visited of path) blockedById.set(visited, blocked);
+      if (blocked) blockedSelections.push(selected);
     }
-    return { cycle, missing: [...required].map((id) => ({ id, item: byId.get(id) })) };
+    const unmatched = new Set([...required].filter((id) => !byId.has(id)));
+    const matchedRollouts = new Set<string>();
+    if (unmatched.size) {
+      for (const file of inventory?.conversation_paths ?? []) {
+        const name = file.split(/[\\/]/).at(-1) ?? "";
+        const rolloutId = segmentedRollout.exec(name)?.[1].toLowerCase();
+        if (rolloutId && unmatched.delete(rolloutId)) matchedRollouts.add(rolloutId);
+        if (!unmatched.size) break;
+      }
+    }
+    return {
+      cycle,
+      blockedSelections,
+      missing: [...required].map((id) => ({ id, item: byId.get(id), hasMatchingRollout: matchedRollouts.has(id) })),
+    };
   }, [inventory, conversations]);
   const hasSelectableContent = Boolean(
     inventory &&
@@ -232,16 +277,19 @@ export default function SendPage({
     if (!inventory || !canCreate) return;
     setError(null);
     setSupportId(null);
-    setBusy(true);
+    setExportStage("choosing");
     onOperationStart();
     try {
-      const created = await createPackage({
-        project_ids: [...projects],
-        conversation_ids: [...conversations],
-        skill_ids: [...skills],
-        plugin_ids: [...plugins],
-        generated_image_ids: [...images],
-      });
+      const created = await createPackage(
+        {
+          project_ids: [...projects],
+          conversation_ids: [...conversations],
+          skill_ids: [...skills],
+          plugin_ids: [...plugins],
+          generated_image_ids: [...images],
+        },
+        setExportStage,
+      );
       if (created) {
         setReport(created);
       }
@@ -287,7 +335,7 @@ export default function SendPage({
         setError(message);
       }
     } finally {
-      setBusy(false);
+      setExportStage(null);
       onOperationEnd();
     }
   }
@@ -322,7 +370,7 @@ export default function SendPage({
       skills: skills.size,
     },
   );
-  if (busy)
+  if (exportStage)
     return (
       <div className="page processing-page" aria-busy="true">
         <LoaderCircle className="processing-icon spin" aria-hidden="true" />
@@ -330,7 +378,7 @@ export default function SendPage({
           {t("正在创建迁移包")}
         </h1>
         <p role="status">
-          {t("正在创建迁移包。内容较多时可能需要几分钟，请保持 ReHome 打开。")}
+          {t(exportStageLabels[exportStage])}
         </p>
         <p className="muted">{summary}</p>
       </div>
@@ -636,11 +684,23 @@ export default function SendPage({
           <strong>{t("需要一起迁移的原对话")}</strong>
           <p>{t("所选分叉对话引用了原对话的历史。请确认下面的内容可以一起带走；未勾选前不会打包。")}</p>
           <ul>
-            {dependencies.missing.map(({ id, item }) => (
-              <li key={id}>{item?.title ?? id}{!item && ` · ${t("源记录未找到，请保留旧电脑数据")}`}</li>
+            {dependencies.missing.map(({ id, item, hasMatchingRollout }) => (
+              <li key={id}>
+                {item?.title ?? id}
+                {!item && ` · ${t(hasMatchingRollout
+                  ? "找到文件名匹配的历史片段，暂无法随对话导出。请保留原文件。"
+                  : "源记录未找到，请保留旧电脑数据")}`}
+              </li>
             ))}
           </ul>
-          {dependencies.cycle && <p>{t("对话依赖形成循环，请保留源文件并联系支持。")}</p>}
+          {dependencies.cycle && (
+            <>
+              <p>{t("对话依赖形成循环，请保留源文件并联系支持。")}</p>
+              <p className="lineage-cycle-ids">
+                {t("首组循环的会话 ID")} <code>{dependencies.cycle.join(" → ")}</code>
+              </p>
+            </>
+          )}
           {dependencies.missing.some(({ item }) => item && !isUnsupportedConversation(item, inventory?.unsupported_conversation_paths)) && (
             <button className="secondary-button" onClick={() => {
               const next = new Set(conversations);
@@ -649,6 +709,15 @@ export default function SendPage({
               }
               setConversations(next);
             }}>{t("勾选这些原对话")}</button>
+          )}
+          {dependencies.blockedSelections.length > 0 && (
+            <button className="secondary-button" onClick={() => {
+              const next = new Set(conversations);
+              for (const id of dependencies.blockedSelections) next.delete(id);
+              setConversations(next);
+            }}>
+              {t("取消选择 {count} 条受阻对话", { count: dependencies.blockedSelections.length })}
+            </button>
           )}
         </section>
       )}

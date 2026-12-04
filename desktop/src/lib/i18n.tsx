@@ -22,8 +22,11 @@ const english: Record<string, string> = {
   "查看原因": "View reason",
   "所选分叉对话引用了原对话的历史。请确认下面的内容可以一起带走；未勾选前不会打包。": "The selected forks reference history in these source chats. Review what will be included; nothing is added until you select it.",
   "源记录未找到，请保留旧电脑数据": "Source history not found; keep the data on the old computer",
+  "找到文件名匹配的历史片段，暂无法随对话导出。请保留原文件。": "Matching history file found by filename. ReHome cannot export that segment with the chat yet. Keep the original file.",
   "对话依赖形成循环，请保留源文件并联系支持。": "The chat dependencies contain a cycle. Keep the source files and contact support.",
+  "首组循环的会话 ID": "Conversation IDs in the first cycle",
   "勾选这些原对话": "Select these source chats",
+  "取消选择 {count} 条受阻对话": "Deselect blocked conversations ({count})",
   "有 {count} 个压缩会话文件无法读取，暂不能导出。其他内容可正常迁移，请保留源文件。": "Cannot read {count} compressed chat file{plural}; these chats cannot be exported. Other content can still be migrated; keep the original files.",
   "文件无法读取 · 暂不能导出": "Unreadable file · Cannot export",
   "Codex 压缩会话": "Compressed Codex chat",
@@ -368,8 +371,11 @@ const english: Record<string, string> = {
   "ReHome 迁移包": "ReHome migration package",
   "通过系统窗口选择 .rehome 文件的保存位置":
     "Choose where to save the .rehome file in the system dialog",
-  "正在创建迁移包。内容较多时可能需要几分钟，请保持 ReHome 打开。":
-    "Creating the package. Large selections may take a few minutes; keep ReHome open.",
+  "请选择迁移包的保存位置。": "Choose where to save the migration package.",
+  正在检查所选内容: "Checking your selection",
+  正在整理迁移内容: "Preparing files and conversations",
+  正在写入迁移包: "Writing the migration package",
+  正在校验迁移包: "Verifying the migration package",
   "选择已完成，可以创建迁移包":
     "Selection complete. The package is ready to create.",
   请选择需要迁移的内容: "Select content to migrate",

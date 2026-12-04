@@ -75,6 +75,30 @@ describe("Compressed rollout recognition", () => {
     expect(screen.getByRole("link", { name: "View reason" })).toHaveAttribute("href", "#export-source-dependencies");
   });
 
+  it("distinguishes a history rollout ID from a missing source chat", async () => {
+    localStorage.setItem("rehome.locale", "en");
+    const child = inventory.conversations[0];
+    const sourcePath = `C:\\Codex\\sessions\\rollout-2026-11-13T10-00-00-${child.task_id}_${compressed.task_id}.jsonl.zst`;
+    api.discoverCodex.mockResolvedValue({
+      ...inventory,
+      conversation_paths: [sourcePath],
+      conversations: [{
+        ...child,
+        classification: {
+          parent_task_id: null, required_source_id: compressed.task_id,
+          agent_path: null, agent_nickname: null, depth: null,
+        },
+      }],
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Go to Export" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all migration content" }));
+    expect(screen.getByText(/Matching history file found/)).toBeVisible();
+    expect(screen.queryByText(/Source history not found/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(api.createPackage).not.toHaveBeenCalled();
+  });
+
   it("blocks cyclic fork dependencies even if every chat is selected", async () => {
     const first = inventory.conversations[0];
     const second = { ...compressed, archive_path: "codex/sessions/fork.jsonl" };
@@ -88,6 +112,7 @@ describe("Compressed rollout recognition", () => {
     await userEvent.click(await screen.findByRole("button", { name: "前往导出" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
     expect(screen.getByText("对话依赖形成循环，请保留源文件并联系支持。")).toBeVisible();
+    expect(screen.getByText(`${first.task_id} → ${second.task_id} → ${first.task_id}`)).toBeVisible();
     expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "继续" })).toHaveAccessibleDescription(
       "对话依赖形成循环，暂时无法导出。 查看原因",

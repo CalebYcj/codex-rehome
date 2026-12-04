@@ -336,6 +336,49 @@ describe("ReHome Desktop workflows", () => {
           (conversation) => conversation.task_id,
         ),
       }),
+      expect.any(Function),
+    );
+  });
+
+  it("can remove only conversations blocked by missing or cyclic history", async () => {
+    const user = userEvent.setup();
+    const base = inventory.conversations[0];
+    const fork = (id: string, source: string) => ({
+      ...base,
+      task_id: id,
+      title: id,
+      classification: {
+        parent_task_id: source,
+        required_source_id: source,
+        fork_only: true,
+        agent_path: null,
+        agent_nickname: null,
+        depth: null,
+      },
+    });
+    const valid = fork("valid-fork", base.task_id);
+    api.discoverCodex.mockResolvedValue({
+      ...inventory,
+      conversations: [
+        base, valid, fork("missing-fork", "missing-source"),
+        fork("cycle-one", "cycle-two"), fork("cycle-two", "cycle-one"),
+        fork("cycle-child", "cycle-one"),
+      ],
+    });
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    await user.click(screen.getByRole("button", { name: "前往导出" }));
+    await user.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "取消选择 4 条受阻对话" }));
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await user.click(screen.getByRole("button", { name: "选择保存位置并创建" }));
+    expect(api.createPackage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project_ids: inventory.projects.map((project) => project.project_id),
+        conversation_ids: [base.task_id, valid.task_id],
+      }),
+      expect.any(Function),
     );
   });
 
@@ -355,13 +398,16 @@ describe("ReHome Desktop workflows", () => {
       screen.getByRole("button", { name: "选择保存位置并创建" }),
     );
 
-    expect(api.createPackage).toHaveBeenCalledWith({
-      project_ids: [],
-      conversation_ids: ["44444444-4444-4444-4444-444444444444"],
-      skill_ids: [],
-      plugin_ids: [],
-      generated_image_ids: [],
-    });
+    expect(api.createPackage).toHaveBeenCalledWith(
+      {
+        project_ids: [],
+        conversation_ids: ["44444444-4444-4444-4444-444444444444"],
+        skill_ids: [],
+        plugin_ids: [],
+        generated_image_ids: [],
+      },
+      expect.any(Function),
+    );
   });
 
   it("does not misreport deferred project file counts as zero files", async () => {
@@ -536,7 +582,7 @@ describe("ReHome Desktop workflows", () => {
     expect(api.createPackage).toHaveBeenCalledTimes(2);
   });
 
-  it("blocks update installation while a migration package is being created", async () => {
+  it("shows native export stages and blocks updates until the operation finishes", async () => {
     const user = userEvent.setup();
     const pending = deferred<null>();
     api.createPackage.mockReturnValue(pending.promise);
@@ -568,8 +614,20 @@ describe("ReHome Desktop workflows", () => {
     expect(
       within(screen.getByRole("main")).getByRole("status"),
     ).toHaveTextContent(
-      "正在创建迁移包。内容较多时可能需要几分钟，请保持 ReHome 打开。",
+      "请选择迁移包的保存位置。",
     );
+    const onStage = api.createPackage.mock.calls[0][1];
+    for (const [stage, label] of [
+      ["preparing", "正在检查所选内容"],
+      ["staging", "正在整理迁移内容"],
+      ["writing", "正在写入迁移包"],
+      ["verifying", "正在校验迁移包"],
+    ] as const) {
+      act(() => onStage(stage));
+      expect(
+        within(screen.getByRole("main")).getByRole("status"),
+      ).toHaveTextContent(label);
+    }
     expect(
       within(screen.getByRole("contentinfo", { name: "版本与更新" })).getByRole(
         "button",
@@ -579,6 +637,7 @@ describe("ReHome Desktop workflows", () => {
     expect(screen.getByRole("button", { name: "更多选项" })).toBeDisabled();
 
     await act(async () => pending.resolve(null));
+    expect(screen.getByRole("heading", { name: "确认要带走的内容" })).toBeVisible();
   });
 
   it("blocks migration controls while an update is being installed", async () => {
@@ -622,13 +681,16 @@ describe("ReHome Desktop workflows", () => {
     await user.click(
       screen.getByRole("button", { name: "选择保存位置并创建" }),
     );
-    expect(api.createPackage).toHaveBeenCalledWith({
-      project_ids: [],
-      conversation_ids: [],
-      skill_ids: [inventory.skills[0].content_id],
-      plugin_ids: [],
-      generated_image_ids: [],
-    });
+    expect(api.createPackage).toHaveBeenCalledWith(
+      {
+        project_ids: [],
+        conversation_ids: [],
+        skill_ids: [inventory.skills[0].content_id],
+        plugin_ids: [],
+        generated_image_ids: [],
+      },
+      expect.any(Function),
+    );
   });
 
   it("labels main and subagent conversations and selects only recommended main tasks", async () => {

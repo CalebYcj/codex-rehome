@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type {
   CodexInventory,
@@ -36,8 +36,18 @@ export function discoverCodex(): Promise<CodexInventory> {
   return invoke("discover_codex");
 }
 
-export function createPackage(selection: CreatePackageRequest): Promise<CreatePackageReport | null> {
-  return invoke("create_package", { selection });
+export type ExportStage = "preparing" | "staging" | "writing" | "verifying";
+
+export async function createPackage(
+  selection: CreatePackageRequest,
+  onStage: (stage: ExportStage) => void,
+): Promise<CreatePackageReport | null> {
+  const progress = new Channel<ExportStage>(onStage);
+  try {
+    return await invoke("create_package", { selection, progress });
+  } finally {
+    progress.onmessage = () => {};
+  }
 }
 
 export function inspectPackage(): Promise<PackagePreview | null> {

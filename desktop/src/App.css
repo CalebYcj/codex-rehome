@@ -855,6 +855,9 @@ summary:hover {
 .lineage-notice p {
   margin: 8px 0;
 }
+.lineage-cycle-ids code {
+  overflow-wrap: anywhere;
+}
 .lineage-notice ul {
   padding-inline-start: 20px;
 }

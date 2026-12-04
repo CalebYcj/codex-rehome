@@ -69,8 +69,17 @@ const EXCLUSION_RULES: &[&str] = &[
     "symbolic links and filesystem redirects",
 ];
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStage {
+    Preparing,
+    Staging,
+    Writing,
+    Verifying,
+}
+
 pub fn create_package(request: CreatePackageRequest) -> Result<CreatePackageReport, RehomeError> {
-    create_package_with_overwrite(request, false)
+    create_package_with_overwrite(request, false, |_| {})
 }
 
 /// Creates a package after the desktop save dialog has explicitly confirmed replacement.
@@ -78,12 +87,20 @@ pub fn create_package(request: CreatePackageRequest) -> Result<CreatePackageRepo
 pub fn create_package_replacing(
     request: CreatePackageRequest,
 ) -> Result<CreatePackageReport, RehomeError> {
-    create_package_with_overwrite(request, true)
+    create_package_replacing_observed(request, |_| {})
+}
+
+pub(crate) fn create_package_replacing_observed(
+    request: CreatePackageRequest,
+    on_stage: impl Fn(ExportStage),
+) -> Result<CreatePackageReport, RehomeError> {
+    create_package_with_overwrite(request, true, on_stage)
 }
 
 fn create_package_with_overwrite(
     request: CreatePackageRequest,
     replace_existing: bool,
+    on_stage: impl Fn(ExportStage),
 ) -> Result<CreatePackageReport, RehomeError> {
     validate_output_path(&request.output_path, replace_existing)?;
     let inventory = discover_codex(Some(request.codex_home.clone()))?;
@@ -126,6 +143,7 @@ fn create_package_with_overwrite(
         error
     })?;
 
+    on_stage(ExportStage::Staging);
     let staging = create_export_staging(output_parent, &request)?;
     let output_location = output_parent.to_path_buf();
     let result = (|| {
@@ -305,6 +323,7 @@ fn create_package_with_overwrite(
         ensure_control_size("manifest.json", manifest_bytes.len() as u64)?;
         write_staged_bytes(staging.path(), "manifest.json", &manifest_bytes)?;
 
+        on_stage(ExportStage::Writing);
         write_archive_atomically(
             staging.path(),
             &request.output_path,
