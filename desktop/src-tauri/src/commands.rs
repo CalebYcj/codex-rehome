@@ -355,9 +355,8 @@ mod tests {
             .grant_inspected_package(package.clone(), "first-hash".into())
             .expect("package grant");
 
-        let hash_error = state
-            .validate_package_grant(grant, "different-hash")
-            .unwrap_err();
+        let selected = state.resolve_package(grant).unwrap();
+        let hash_error = selected.validate_archive("different-hash").unwrap_err();
         assert_eq!(
             hash_error.code,
             crate::core::error::ErrorCode::PackageInvalid
@@ -366,9 +365,7 @@ mod tests {
         let displaced = root.path().join("displaced.rehome");
         fs::rename(&package, displaced).expect("move original package");
         fs::write(&package, b"first package").expect("replacement package");
-        let identity_error = state
-            .validate_package_grant(grant, "first-hash")
-            .unwrap_err();
+        let identity_error = selected.validate_archive("first-hash").unwrap_err();
         assert_eq!(
             identity_error.code,
             crate::core::error::ErrorCode::PackageInvalid
