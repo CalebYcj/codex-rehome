@@ -135,6 +135,28 @@ mod tests {
     }
 
     #[test]
+    fn a_same_thread_segment_chain_is_distinct_from_a_self_reference() {
+        let thread = Uuid::from_u128(1);
+        let earlier_segment = Uuid::from_u128(2);
+        let later_segment = Uuid::from_u128(3);
+        let segments = BTreeMap::from([
+            (earlier_segment, None),
+            (later_segment, Some(earlier_segment)),
+        ]);
+        assert_eq!(
+            ordered(&segments).unwrap(),
+            vec![earlier_segment, later_segment]
+        );
+
+        let collapsed = BTreeMap::from([(thread, Some(thread))]);
+        assert!(ordered(&collapsed)
+            .unwrap_err()
+            .message
+            .contains("dependency cycle"));
+        assert!(ordered(&BTreeMap::from([(later_segment, Some(later_segment))])).is_err());
+    }
+
+    #[test]
     fn legacy_provenance_can_differ_from_explicit_history_base() {
         let source = Uuid::from_u128(1);
         let ancestor = Uuid::from_u128(2);

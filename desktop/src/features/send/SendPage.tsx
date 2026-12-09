@@ -54,6 +54,12 @@ function isSubagent(conversation: ConversationEntry) {
 
 const segmentedRollout =
   /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}[_-]([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
+const canonicalRollout =
+  /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
+
+function rolloutBasename(path: string) {
+  return path.split(/[\\/]/).at(-1) ?? "";
+}
 
 const exportStageLabels = {
   choosing: "请选择迁移包的保存位置。",
@@ -121,6 +127,8 @@ export default function SendPage({
     const required = new Set<string>();
     const blockedById = new Map<string, boolean>();
     const blockedSelections: string[] = [];
+    const linkedHistory = new Set<string>();
+    let canonicalIds: Set<string> | undefined;
     let cycle: string[] | null = null;
     for (const selected of conversations) {
       const path = new Set<string>();
@@ -147,6 +155,19 @@ export default function SendPage({
           break;
         }
         const source: string | null | undefined = item.classification?.required_source_id;
+        if (source === id && segmentedRollout.test(rolloutBasename(item.archive_path))) {
+          canonicalIds ??= new Set(
+            (inventory?.conversation_paths ?? []).flatMap((file) => {
+              const owner = canonicalRollout.exec(rolloutBasename(file))?.[1];
+              return owner ? [owner.toLowerCase()] : [];
+            }),
+          );
+          if (canonicalIds.has(id.toLowerCase())) {
+            linkedHistory.add(id);
+            blocked = true;
+            break;
+          }
+        }
         if (source && !conversations.has(source)) required.add(source);
         id = source;
       }
@@ -157,7 +178,7 @@ export default function SendPage({
     const matchedRollouts = new Set<string>();
     if (unmatched.size) {
       for (const file of inventory?.conversation_paths ?? []) {
-        const name = file.split(/[\\/]/).at(-1) ?? "";
+        const name = rolloutBasename(file);
         const rolloutId = segmentedRollout.exec(name)?.[1].toLowerCase();
         if (rolloutId && unmatched.delete(rolloutId)) matchedRollouts.add(rolloutId);
         if (!unmatched.size) break;
@@ -165,6 +186,7 @@ export default function SendPage({
     }
     return {
       cycle,
+      linkedHistory: [...linkedHistory].map((id) => ({ id, title: byId.get(id)?.title ?? id })),
       blockedSelections,
       missing: [...required].map((id) => ({ id, item: byId.get(id), hasMatchingRollout: matchedRollouts.has(id) })),
     };
@@ -192,7 +214,7 @@ export default function SendPage({
       inventory.generated_images.every((image) => images.has(image.content_id)),
   );
   const canCreate = Boolean(
-    inventory && hasContent && !busy && !dependencies.cycle && dependencies.missing.length === 0 &&
+    inventory && hasContent && !busy && !dependencies.cycle && dependencies.linkedHistory.length === 0 && dependencies.missing.length === 0 &&
     !inventory.conversations.some((item) =>
       isUnsupportedConversation(item, inventory.unsupported_conversation_paths) && conversations.has(item.task_id)),
   );
@@ -203,7 +225,9 @@ export default function SendPage({
           count: dependencies.missing.length,
           plural: dependencies.missing.length === 1 ? "" : "s",
         })
-      : null;
+      : dependencies.linkedHistory.length > 0
+        ? t("有对话依赖同一会话的历史片段，暂时无法导出。")
+        : null;
 
   function toggle(
     setter: (value: Set<string>) => void,
@@ -679,11 +703,18 @@ export default function SendPage({
           </details>
         </section>
       )}
-      {(dependencies.cycle || dependencies.missing.length > 0) && (
+      {dependencyBlockReason && (
         <section id="export-source-dependencies" className="inline-state lineage-notice" aria-label={t("需要一起迁移的原对话")} role="status">
           <strong>{t("需要一起迁移的原对话")}</strong>
-          <p>{t("所选分叉对话引用了原对话的历史。请确认下面的内容可以一起带走；未勾选前不会打包。")}</p>
+          {dependencies.missing.length > 0 && (
+            <p>{t("所选分叉对话引用了原对话的历史。请确认下面的内容可以一起带走；未勾选前不会打包。")}</p>
+          )}
           <ul>
+            {dependencies.linkedHistory.map(({ id, title }) => (
+              <li key={id}>
+                {title} · <span>{t("找到另一个可能关联的历史片段，暂无法一起导出。请保留原文件。")}</span>
+              </li>
+            ))}
             {dependencies.missing.map(({ id, item, hasMatchingRollout }) => (
               <li key={id}>
                 {item?.title ?? id}
