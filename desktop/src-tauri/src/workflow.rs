@@ -85,7 +85,7 @@ pub enum BuildRestorePlanResponse {
         backup_root: PathBuf,
     },
     Plan {
-        plan: RestorePlan,
+        plan: Box<RestorePlan>,
     },
 }
 
@@ -624,7 +624,9 @@ pub async fn build_restore_plan(
                         package.manifest.counts.clone(),
                     ));
                 }
-                Ok(Some(BuildRestorePlanResponse::Plan { plan }))
+                Ok(Some(BuildRestorePlanResponse::Plan {
+                    plan: Box::new(plan),
+                }))
             }
         },
     )

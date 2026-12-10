@@ -27,6 +27,30 @@ const TRANSACTIONS_DIRECTORY: &str = "transactions";
 const APPLIED_CHECKPOINTS_DIRECTORY: &str = "applied";
 const MAX_APPLIED_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const SQLITE_SIDECARS: &[&str] = &["-wal", "-shm", "-journal"];
+const SQLITE_GROUPS: &[(&str, &str)] = &[
+    (
+        "codex/metadata/threads.json",
+        "codex/metadata/sqlite-sidecar",
+    ),
+    (
+        crate::core::history_projection::OPERATION,
+        "codex/metadata/history-sqlite-sidecar",
+    ),
+];
+
+fn sqlite_sidecar_prefix(source: &str) -> Option<&'static str> {
+    SQLITE_GROUPS
+        .iter()
+        .find_map(|&(database, sidecar)| (source == database).then_some(sidecar))
+}
+
+fn is_sqlite_sidecar(source: &str) -> bool {
+    SQLITE_GROUPS.iter().any(|&(_, prefix)| {
+        source
+            .strip_prefix(prefix)
+            .is_some_and(|suffix| SQLITE_SIDECARS.contains(&suffix))
+    })
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -191,7 +215,9 @@ pub(crate) fn prepare_transaction(
             &target,
         )?;
         validate_restore_target(&root, &target)?;
-        let operation = if package_source == "codex/metadata/threads.json" {
+        let operation = if sqlite_sidecar_prefix(&package_source).is_some()
+            && (expected_hash.is_some() || package_source == "codex/metadata/threads.json")
+        {
             backup_sqlite_database(
                 &objects,
                 index,
@@ -199,7 +225,7 @@ pub(crate) fn prepare_transaction(
                 target,
                 expected_hash.as_deref(),
             )?
-        } else if package_source.starts_with("codex/metadata/sqlite-sidecar") {
+        } else if is_sqlite_sidecar(&package_source) {
             backup_sqlite_sidecar(package_source, target)?
         } else {
             backup_target(
@@ -216,17 +242,19 @@ pub(crate) fn prepare_transaction(
     // An existing WAL or journal is folded into the self-contained database
     // backup. If a later operation fails before SQLite is written, rollback
     // must still restore that snapshot before removing the original sidecar.
-    let has_sqlite_sidecar = operations.iter().any(|operation| {
-        operation
-            .package_source
-            .starts_with("codex/metadata/sqlite-sidecar")
-            && operation.applied_state.is_some()
-    });
-    if has_sqlite_sidecar {
+    for &(database, prefix) in SQLITE_GROUPS {
+        if !operations.iter().any(|operation| {
+            operation.package_source.starts_with(prefix) && operation.applied_state.is_some()
+        }) {
+            continue;
+        }
         if let Some(index) = operations
             .iter()
-            .position(|operation| operation.package_source == "codex/metadata/threads.json")
+            .position(|operation| operation.package_source == database)
         {
+            if operations[index].backup_kind == BackupKind::Absent {
+                return Err(restore_failed("SQLite sidecar exists without its database"));
+            }
             let applied_state = inspect_applied_state(&operations[index])?;
             operations[index].applied_hash = match &applied_state {
                 AppliedState::File { hash, .. } => Some(hash.clone()),
@@ -301,21 +329,16 @@ pub(crate) fn record_applied_mutation(
         .iter()
         .position(|operation| operation.target == target)
         .ok_or_else(|| restore_failed("mutated target is missing from the transaction journal"))?;
-    let include_sidecars =
-        prepared.journal.operations[index].package_source == "codex/metadata/threads.json";
+    let sidecar_prefix = sqlite_sidecar_prefix(&prepared.journal.operations[index].package_source);
     let mut indices = vec![index];
-    if include_sidecars {
+    if let Some(prefix) = sidecar_prefix {
         indices.extend(
             prepared
                 .journal
                 .operations
                 .iter()
                 .enumerate()
-                .filter(|(_, operation)| {
-                    operation
-                        .package_source
-                        .starts_with("codex/metadata/sqlite-sidecar")
-                })
+                .filter(|(_, operation)| operation.package_source.starts_with(prefix))
                 .map(|(index, _)| index),
         );
     }
@@ -328,17 +351,11 @@ pub(crate) fn record_applied_mutation(
         };
         prepared.journal.operations[index].applied_state = Some(applied_state);
     }
-    if include_sidecars {
-        let database_hash = prepared.journal.operations[index]
-            .applied_hash
-            .clone()
-            .ok_or_else(|| restore_failed("applied SQLite database has no logical hash"))?;
+    if let Some(prefix) = sidecar_prefix {
+        let database_hash = prepared.journal.operations[index].applied_hash.clone();
         for operation in &mut prepared.journal.operations {
-            if operation
-                .package_source
-                .starts_with("codex/metadata/sqlite-sidecar")
-            {
-                operation.applied_database_hash = Some(database_hash.clone());
+            if operation.package_source.starts_with(prefix) {
+                operation.applied_database_hash = database_hash.clone();
             }
         }
     }
@@ -747,7 +764,7 @@ fn mutable_targets(
 ) -> Result<Vec<(String, PathBuf, Option<String>)>, RehomeError> {
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
-    let mut sqlite_database = None;
+    let mut sqlite_databases = Vec::new();
     for operation in &plan.operations {
         let writable = matches!(
             operation.action,
@@ -769,19 +786,15 @@ fn mutable_targets(
             operation.target.clone(),
             operation.expected_previous_hash.clone(),
         ));
-        if operation.package_source == "codex/metadata/threads.json" {
-            sqlite_database = Some(operation.target.clone());
+        if let Some(prefix) = sqlite_sidecar_prefix(&operation.package_source) {
+            sqlite_databases.push((prefix, operation.target.clone()));
         }
     }
-    if let Some(database) = sqlite_database {
+    for (prefix, database) in sqlite_databases {
         for suffix in SQLITE_SIDECARS {
             let sidecar = sqlite_sidecar(&database, suffix);
             if seen.insert(sidecar.clone()) {
-                targets.push((
-                    format!("codex/metadata/sqlite-sidecar{suffix}"),
-                    sidecar,
-                    None,
-                ));
+                targets.push((format!("{prefix}{suffix}"), sidecar, None));
             }
         }
     }
@@ -1257,11 +1270,7 @@ fn quarantine_target(
 
 fn rollback_order(journal: &TransactionJournal) -> Vec<usize> {
     let mut indices = (0..journal.operations.len()).collect::<Vec<_>>();
-    indices.sort_by_key(|index| {
-        journal.operations[*index]
-            .package_source
-            .starts_with("codex/metadata/sqlite-sidecar")
-    });
+    indices.sort_by_key(|index| is_sqlite_sidecar(&journal.operations[*index].package_source));
     indices
 }
 
@@ -1383,7 +1392,7 @@ fn validate_rollback_inputs(journal: &TransactionJournal) -> Result<(), RehomeEr
 
 fn validate_pending_sqlite_group(journal: &TransactionJournal) -> Result<(), RehomeError> {
     let has_pending_database = journal.operations.iter().any(|operation| {
-        operation.package_source == "codex/metadata/threads.json"
+        sqlite_sidecar_prefix(&operation.package_source).is_some()
             && operation.rollback_progress == RollbackProgress::Pending
             && operation.applied_state.is_some()
     });
@@ -1394,10 +1403,8 @@ fn validate_pending_sqlite_group(journal: &TransactionJournal) -> Result<(), Reh
     // changed member before reverting any project, index or database file.
     // Per-operation quarantine checks still protect later races and resumes.
     for operation in journal.operations.iter().filter(|operation| {
-        (operation.package_source == "codex/metadata/threads.json"
-            || operation
-                .package_source
-                .starts_with("codex/metadata/sqlite-sidecar"))
+        (sqlite_sidecar_prefix(&operation.package_source).is_some()
+            || is_sqlite_sidecar(&operation.package_source))
             && operation.rollback_progress == RollbackProgress::Pending
     }) {
         match operation.applied_state.as_ref() {
@@ -1750,9 +1757,7 @@ fn validate_journal(journal: &TransactionJournal) -> Result<(), RehomeError> {
             BackupKind::Absent
                 if operation.backup_path.is_some()
                     || operation.original_hash.is_some()
-                        && !operation
-                            .package_source
-                            .starts_with("codex/metadata/sqlite-sidecar") =>
+                        && !is_sqlite_sidecar(&operation.package_source) =>
             {
                 return Err(rollback_failed(
                     "absent backup has unexpected file metadata",

@@ -7,7 +7,8 @@ use crate::core::{
     exclusions::is_forbidden,
     models::{
         ContentCounts, ConversationEntry, CreatePackageReport, CreatePackageRequest,
-        ExclusionSummary, PackageManifest, PackageMode, PackagePreview, ProjectEntry,
+        ExclusionSummary, HistorySegment, PackageManifest, PackageMode, PackagePreview,
+        ProjectEntry,
     },
     paths::normalize_entry,
     session::{metadata_string, metadata_uuid, SessionMetadata},
@@ -32,6 +33,7 @@ use zip::{write::SimpleFileOptions, CompressionMethod, DateTime, ZipArchive, Zip
 
 const FORMAT: &str = "codex-rehome";
 const SCHEMA_VERSION: u32 = 1;
+const LINKED_HISTORY_SCHEMA_VERSION: u32 = 2;
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_CONTROL_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHECKSUM_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -184,6 +186,17 @@ fn create_package_with_overwrite(
             &mut payloads,
             &mut counts,
         )?;
+        let history_segments = stage_linked_history(
+            &conversations,
+            &inventory.conversation_paths,
+            &inventory.codex_home,
+            staging.path(),
+            &mut payloads,
+        )?;
+        let linked_owners: HashSet<_> = history_segments
+            .iter()
+            .map(|segment| segment.task_id)
+            .collect();
 
         let graph = conversations
             .iter()
@@ -194,7 +207,11 @@ fn create_package_with_overwrite(
                 .ok_or_else(|| package_invalid("selected conversation metadata is missing"))?;
                 Ok((
                     conversation.task_id,
-                    crate::core::lineage::required_source(&metadata.fields)?,
+                    if linked_owners.contains(&conversation.task_id) {
+                        None
+                    } else {
+                        crate::core::lineage::required_source(&metadata.fields)?
+                    },
                 ))
             })
             .collect::<Result<BTreeMap<_, _>, RehomeError>>()?;
@@ -204,6 +221,9 @@ fn create_package_with_overwrite(
             .map(|item| (item.task_id, item))
             .collect::<BTreeMap<_, _>>();
         for conversation in &conversations {
+            if linked_owners.contains(&conversation.task_id) {
+                continue;
+            }
             let fields =
                 session_identity_from_file(&staging.path().join(&conversation.archive_path))?
                     .ok_or_else(|| package_invalid("selected conversation metadata is missing"))?
@@ -293,7 +313,11 @@ fn create_package_with_overwrite(
         let package_id = Uuid::new_v4();
         let manifest = PackageManifest {
             format: FORMAT.to_owned(),
-            schema_version: SCHEMA_VERSION,
+            schema_version: if history_segments.is_empty() {
+                SCHEMA_VERSION
+            } else {
+                LINKED_HISTORY_SCHEMA_VERSION
+            },
             package_id,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             source_os: inventory.source_os,
@@ -304,6 +328,7 @@ fn create_package_with_overwrite(
             counts: counts.clone(),
             projects,
             conversations,
+            history_segments,
             exclusions: ExclusionSummary {
                 excluded_files,
                 excluded_bytes,
@@ -562,10 +587,18 @@ pub(crate) fn inspect_package_for_planning(path: &Path) -> Result<VerifiedPackag
     if manifest.format != FORMAT {
         return Err(package_invalid("manifest format is not codex-rehome"));
     }
-    if manifest.schema_version != SCHEMA_VERSION {
+    if !matches!(
+        manifest.schema_version,
+        SCHEMA_VERSION | LINKED_HISTORY_SCHEMA_VERSION
+    ) {
         return Err(RehomeError::new(
             ErrorCode::UnsupportedSchema,
             format!("unsupported package schema {}", manifest.schema_version),
+        ));
+    }
+    if manifest.history_segments.is_empty() != (manifest.schema_version == SCHEMA_VERSION) {
+        return Err(package_invalid(
+            "package schema does not match its linked history",
         ));
     }
     validate_manifest_archive_paths(&manifest, &file_paths, &payload_hashes)?;
@@ -579,6 +612,12 @@ pub(crate) fn inspect_package_for_planning(path: &Path) -> Result<VerifiedPackag
         .conversations
         .iter()
         .map(|conversation| conversation.archive_path.clone())
+        .chain(
+            manifest
+                .history_segments
+                .iter()
+                .map(|segment| segment.archive_path.clone()),
+        )
         .collect::<std::collections::BTreeSet<_>>();
     for source in ["codex/session_index.jsonl", "codex/metadata/threads.json"] {
         if payloads.contains_key(source) {
@@ -902,7 +941,7 @@ fn stage_conversations(
         let task_candidates = candidates
             .remove(&task_id)
             .ok_or_else(|| package_invalid("one or more selected conversations were not found"))?;
-        let (source, _) = select_conversation_rollout(
+        let (source, fields) = select_conversation_rollout(
             task_id,
             task_candidates,
             selection.active_rollout_paths,
@@ -919,12 +958,15 @@ fn stage_conversations(
         // Segmented physical filenames are not canonical rollout names to the
         // native paginated reader. Normalize only the package entry, retaining
         // the timestamp and authenticated session ID without editing the source.
+        let linked_head = fields.get("history_base").is_some_and(|v| !v.is_null())
+            && crate::core::lineage::required_source(&fields)? == Some(task_id)
+            && super::rollout::physical_id(&source).is_some_and(|id| id != task_id);
         let relative = relative
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| {
                 let (index, id) = super::rollout::filename_identity(stem)?;
-                (id == task_id && index + 36 < stem.len())
+                (!linked_head && id == task_id && index + 36 < stem.len())
                     .then(|| relative.with_file_name(format!("{}{id}.jsonl", &stem[..index])))
             })
             .unwrap_or(relative);
@@ -977,6 +1019,86 @@ fn stage_conversations(
     conversations.sort_by_key(|conversation| conversation.task_id);
     counts.conversations = conversations.len() as u64;
     Ok(conversations)
+}
+
+fn stage_linked_history(
+    conversations: &[ConversationEntry],
+    inventory_paths: &[PathBuf],
+    codex_home: &Path,
+    staging: &Path,
+    payloads: &mut PayloadCollection,
+) -> Result<Vec<HistorySegment>, RehomeError> {
+    let mut segments = Vec::new();
+    for chat in conversations {
+        let active = Path::new(&chat.archive_path);
+        if !super::rollout::physical_id(active).is_some_and(|id| id != chat.task_id) {
+            continue;
+        }
+        let head = session_identity_from_file(&staging.join(active))?
+            .ok_or_else(|| package_invalid("linked history head metadata is missing"))?;
+        if crate::core::lineage::required_source(&head.fields)? != Some(chat.task_id)
+            || head.fields.get("history_base").is_none_or(Value::is_null)
+        {
+            continue;
+        }
+        let matching: Vec<_> = inventory_paths
+            .iter()
+            .filter(|path| super::rollout::physical_id(path) == Some(chat.task_id))
+            .filter(|path| !is_compressed_rollout(path) || !path.with_extension("").is_file())
+            .collect();
+        let [source] = matching.as_slice() else {
+            return Err(package_invalid(
+                "linked history source file is missing or ambiguous",
+            ));
+        };
+        let base = session_identity_from_file(source)?
+            .ok_or_else(|| package_invalid("linked history source metadata is missing"))?;
+        if base.task_id != chat.task_id
+            || base.fields.get("history_mode").and_then(Value::as_str) != Some("paginated")
+            || crate::core::lineage::required_source(&base.fields)?.is_some()
+        {
+            return Err(package_invalid(
+                "linked history source must be a standalone segment of the same conversation",
+            ));
+        }
+        let relative = source.strip_prefix(codex_home).map_err(|_| {
+            package_invalid("linked history source escapes the selected Codex home")
+        })?;
+        let relative = if is_compressed_rollout(source) {
+            relative.with_extension("")
+        } else {
+            relative.to_path_buf()
+        };
+        let archive_path = format!("codex/{}", normalize_entry(&relative)?);
+        let staged = copy_conversation_to_staging(source, staging, &archive_path)?;
+        // Revalidate the copied header and the source cutoff after taking the snapshot.
+        let captured = session_identity_from_file(&staging.join(&archive_path))?
+            .ok_or_else(|| package_invalid("staged linked history source metadata is missing"))?;
+        if captured.task_id != base.task_id || captured.fields != base.fields {
+            return Err(package_invalid(
+                "linked history source changed while exporting",
+            ));
+        }
+        let boundary = &head.fields["history_base"];
+        let offset = crate::core::session_stream::prefix_offset(
+            fs::File::open(staging.join(&archive_path)).map_err(io_package_error)?,
+            boundary["end_ordinal_exclusive"]
+                .as_u64()
+                .expect("validated ordinal"),
+        )?;
+        if Some(offset) != boundary["end_byte_offset"].as_u64() {
+            return Err(package_invalid(
+                "linked history source byte offset does not match its ordinal",
+            ));
+        }
+        segments.push(HistorySegment {
+            task_id: chat.task_id,
+            archive_path: archive_path.clone(),
+            content_hash: staged.hash.clone(),
+        });
+        payloads.insert(archive_path, staged)?;
+    }
+    Ok(segments)
 }
 
 fn select_conversation_rollout(
@@ -1779,6 +1901,33 @@ fn validate_manifest_archive_paths(
         if actual_hash != &conversation.content_hash.to_ascii_lowercase() {
             return Err(package_invalid(
                 "manifest conversation content hash does not match its package payload",
+            ));
+        }
+    }
+    let mut owners = HashSet::new();
+    for segment in &manifest.history_segments {
+        let path = validate_manifest_archive_path(&segment.archive_path)?;
+        let owner = manifest
+            .conversations
+            .iter()
+            .find(|chat| chat.task_id == segment.task_id);
+        if (!path.starts_with("codex/sessions/") && !path.starts_with("codex/archived_sessions/"))
+            || super::rollout::physical_id(Path::new(&path)) != Some(segment.task_id)
+            || !owners.insert(segment.task_id)
+            || !owner.is_some_and(|chat| {
+                super::rollout::physical_id(Path::new(&chat.archive_path))
+                    .is_some_and(|id| id != chat.task_id)
+            })
+        {
+            return Err(package_invalid("invalid linked history segment or owner"));
+        }
+        referenced_conversations.insert(&path, ArchivePathKind::File)?;
+        if !payload_hashes
+            .get(&path)
+            .is_some_and(|hash| hash.eq_ignore_ascii_case(&segment.content_hash))
+        {
+            return Err(package_invalid(
+                "linked history segment hash does not match its package payload",
             ));
         }
     }

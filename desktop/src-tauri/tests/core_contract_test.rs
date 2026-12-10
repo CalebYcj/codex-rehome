@@ -28,6 +28,7 @@ fn manifest_round_trip() {
         counts: ContentCounts::default(),
         projects: vec![],
         conversations: vec![],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     };
 
@@ -79,6 +80,7 @@ fn populated_manifest_preserves_source_syntax_and_portable_archive_paths() {
             archive_path: "codex/sessions/2026/07/22/thread.jsonl".into(),
             classification: None,
         }],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     };
 
@@ -230,6 +232,7 @@ fn restore_and_recovery_contracts_use_typed_state() {
         projects_root: PathBuf::from(r"C:\Users\NewUser\Documents"),
         operations: vec![operation.clone()],
         sessions: vec![],
+        history_segments: vec![],
         reference_rewrites: vec![],
         bridge_verification: Default::default(),
         conflict_count: 0,

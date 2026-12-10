@@ -129,6 +129,7 @@ fn restores_global_agent_skills_to_the_target_user_home() -> Result<(), Box<dyn 
         },
         projects: vec![],
         conversations: vec![],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     };
     let source = "agents/skills/shared-agent/SKILL.md";
@@ -1563,6 +1564,7 @@ fn planner_fixture(target_os: Option<SourceOs>) -> Result<PlannerFixture, Box<dy
             git_head: None,
         }],
         conversations: vec![conversation(checksum(&session_bytes))],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     };
     let thread_metadata = thread_metadata_bytes();
@@ -1713,6 +1715,7 @@ fn shared_metadata_fixture_with_names(same_names: bool) -> Result<PlannerFixture
                 second_source,
             ),
         ],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     };
     let source_rows = [
@@ -1983,6 +1986,7 @@ fn project_preview(root: &Path, duplicate_target: bool) -> Result<PackagePreview
         },
         projects,
         conversations: vec![],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     };
     let mut payloads = vec![

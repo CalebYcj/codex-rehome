@@ -8,6 +8,7 @@ use crate::core::{
         register_project_with_detected_cli,
     },
     error::{ErrorCode, RehomeError},
+    history_projection,
     models::{
         ChangeKind, PendingRecovery, ProjectRegistration, RecoveryStatus, ReferenceRewriteKind,
         RegistrationStatus, RestoreOptions, RestorePlan, RestoreReport, RollbackReport, SourceOs,
@@ -178,6 +179,24 @@ fn apply_transaction(
     restored_files += (bridge.sessions_written
         + bridge.index_entries_merged
         + bridge.sqlite_threads_imported) as u64;
+    if let Some(operation) = plan
+        .operations
+        .iter()
+        .find(|op| op.package_source == history_projection::OPERATION)
+    {
+        let staged = history_projection::stage(plan)?;
+        let projection = NamedTempFile::new()
+            .map_err(|error| restore_failed(format!("could not stage history index: {error}")))?;
+        history_projection::snapshot(staged.path(), projection.path())?;
+        crate::core::bridge::apply_history_projection(
+            plan,
+            operation,
+            projection.path(),
+            transaction_id,
+            || record_applied_mutation(transaction, &operation.target),
+        )?;
+        restored_files += 1;
+    }
     restored_bytes += changed_target_bytes(plan)?;
 
     update_status(transaction, RecoveryStatus::Verifying)?;
@@ -266,6 +285,15 @@ fn validate_package_identity(
         ));
     }
     for operation in &plan.operations {
+        if operation.package_source == history_projection::OPERATION
+            && operation.target == plan.target_codex_home.join(history_projection::DATABASE)
+            && plan
+                .history_segments
+                .iter()
+                .any(|segment| segment.action != crate::core::models::SessionAction::Skip)
+        {
+            continue;
+        }
         if !verified.payloads.contains_key(&operation.package_source) {
             return Err(RehomeError::new(
                 ErrorCode::PackageInvalid,
@@ -325,9 +353,11 @@ fn apply_regular_files(
 fn is_bridge_operation(plan: &RestorePlan, source: &str) -> bool {
     source == SESSION_INDEX_SOURCE
         || source == THREAD_METADATA_SOURCE
+        || source == history_projection::OPERATION
         || plan
             .sessions
             .iter()
+            .chain(&plan.history_segments)
             .any(|session| session.package_source == source)
 }
 
@@ -364,14 +394,18 @@ fn verify_restore(
             .archive_hash
             .eq_ignore_ascii_case(&plan.archive_hash);
     let files_valid = verify_plain_files(plan, verified)?;
-    let sessions_valid = plan.sessions.iter().try_fold(true, |valid, session| {
-        Ok::<_, RehomeError>(
-            valid
-                && hash_optional_file(&session.target)?.is_some_and(|hash| {
-                    hash.eq_ignore_ascii_case(&session.expected_final_content_hash)
-                }),
-        )
-    })?;
+    let sessions_valid = plan
+        .history_segments
+        .iter()
+        .chain(&plan.sessions)
+        .try_fold(true, |valid, session| {
+            Ok::<_, RehomeError>(
+                valid
+                    && hash_optional_file(&session.target)?.is_some_and(|hash| {
+                        hash.eq_ignore_ascii_case(&session.expected_final_content_hash)
+                    }),
+            )
+        })?;
     let bridge = verify_bridge_metadata(plan, verified)?;
     let forbidden_files_absent = current.preview.forbidden_files_total == 0;
     let project_files_valid = verify_project_files(plan, verified)?;
@@ -745,7 +779,7 @@ fn data_verification_passed(report: &VerificationReport) -> bool {
         && report.project_files_valid
 }
 
-fn hash_optional_file(path: &Path) -> Result<Option<String>, RehomeError> {
+pub(super) fn hash_optional_file(path: &Path) -> Result<Option<String>, RehomeError> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

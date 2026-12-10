@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod discovery;
 pub mod error;
 pub mod exclusions;
+pub(crate) mod history_projection;
 pub(crate) mod legacy;
 pub(crate) mod lineage;
 pub mod models;

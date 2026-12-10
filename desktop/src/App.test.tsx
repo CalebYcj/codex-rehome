@@ -382,6 +382,39 @@ describe("ReHome Desktop workflows", () => {
     );
   });
 
+  it("distinguishes a matching same-chat history file from a confirmed cycle", async () => {
+    const user = userEvent.setup();
+    const base = inventory.conversations[0];
+    const name = `rollout-2026-12-08T12-00-00-${base.task_id}`;
+    const activePath = `codex/sessions/2026/12/08/${name}_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl`;
+    api.discoverCodex.mockResolvedValue({
+      ...inventory,
+      conversation_paths: [
+        `${inventory.codex_home}/sessions/2026/12/08/${name}.jsonl.zst`,
+      ],
+      unsupported_conversation_paths: [],
+      conversations: [{
+        ...base,
+        archive_path: activePath,
+        classification: {
+          parent_task_id: base.task_id,
+          required_source_id: base.task_id,
+          fork_only: true,
+          agent_path: null,
+          agent_nickname: null,
+          depth: null,
+        },
+      }],
+    });
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    await user.click(screen.getByRole("button", { name: "前往导出" }));
+    await user.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
+    expect(screen.getByText("找到同一会话的历史片段，创建迁移包时会校验并一起保存。")).toBeVisible();
+    expect(screen.queryByText("对话依赖形成循环，暂时无法导出。")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+  });
+
   it("allows a conversation-only package without selecting project files", async () => {
     const user = userEvent.setup();
     render(<App />);

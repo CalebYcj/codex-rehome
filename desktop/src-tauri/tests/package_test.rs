@@ -429,6 +429,68 @@ fn package_uses_the_sqlite_rollout_path_when_a_thread_has_multiple_rollouts(
 }
 
 #[test]
+fn archives_linked_same_thread_history_without_creating_an_extra_conversation(
+) -> Result<(), Box<dyn Error>> {
+    let fixture = synthetic_codex_fixture()?;
+    let directory = tempfile::tempdir()?;
+    let timestamp = "2026-08-29T00:00:00Z";
+    let root = fixture.session_path.parent().unwrap();
+    let base = root.join(format!("rollout-2026-08-29T00-00-00-{THREAD_ID}.jsonl"));
+    fs::remove_file(&fixture.session_path)?;
+    let meta = |ordinal, history_base: serde_json::Value| {
+        serde_json::json!({
+            "timestamp": timestamp, "ordinal": ordinal, "type": "session_meta",
+            "payload": {
+                "id": THREAD_ID, "cwd": fixture.project_path.to_string_lossy(),
+                "history_mode": "paginated", "history_base": history_base,
+            },
+        })
+    };
+    let first = format!("{}\n", meta(0, serde_json::Value::Null));
+    let base_compressed = base.with_extension("jsonl.zst");
+    fs::write(
+        &base_compressed,
+        zstd::stream::encode_all(first.as_bytes(), 1)?,
+    )?;
+    let head = root.join(format!(
+        "rollout-2026-08-29T00-00-01-{THREAD_ID}_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl"
+    ));
+    fs::write(
+        &head,
+        format!(
+            "{}\n",
+            meta(
+                1,
+                serde_json::json!({
+                    "thread_id": THREAD_ID, "end_ordinal_exclusive": 1, "end_byte_offset": first.len(),
+                })
+            )
+        ),
+    )?;
+    Connection::open(&fixture.state_db_path)?.execute(
+        "UPDATE threads SET rollout_path = ?1 WHERE id = ?2",
+        params![head.to_string_lossy(), THREAD_ID],
+    )?;
+    let package = directory.path().join("linked.rehome");
+    create_package(package_request(&fixture, package.clone()))?;
+    let preview = inspect_package(&package)?;
+    assert_eq!(preview.manifest.schema_version, 2);
+    assert_eq!(preview.manifest.conversations.len(), 1);
+    assert_eq!(preview.manifest.history_segments.len(), 1);
+    let segment = &preview.manifest.history_segments[0];
+    assert_eq!(segment.task_id.to_string(), THREAD_ID);
+    assert_eq!(
+        read_zip_entry(&package, &segment.archive_path)?,
+        first.as_bytes()
+    );
+    assert_eq!(
+        read_zip_entry(&package, &preview.manifest.conversations[0].archive_path)?,
+        fs::read(head)?
+    );
+    Ok(())
+}
+
+#[test]
 fn package_rejects_multiple_rollouts_when_sqlite_does_not_identify_one(
 ) -> Result<(), Box<dyn Error>> {
     let fixture = synthetic_codex_fixture()?;
@@ -1342,6 +1404,7 @@ fn test_manifest(schema_version: u32) -> PackageManifest {
         counts: ContentCounts::default(),
         projects: vec![],
         conversations: vec![],
+        history_segments: vec![],
         exclusions: ExclusionSummary::default(),
     }
 }

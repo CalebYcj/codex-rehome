@@ -304,6 +304,7 @@ pub(crate) fn inspect_schema_v3(path: &Path) -> Result<Option<VerifiedPackage>, 
         counts,
         projects,
         conversations,
+        history_segments: vec![],
         exclusions: ExclusionSummary {
             excluded_files: 0,
             excluded_bytes: 0,
