@@ -34,6 +34,24 @@ pub(crate) fn is_compressed(path: &Path) -> bool {
         .is_some_and(|name| name.to_ascii_lowercase().ends_with(".jsonl.zst"))
 }
 
+/// Codex uses the suffix in its two-ID filenames as the physical rollout ID.
+pub(crate) fn physical_id(path: &Path) -> Option<uuid::Uuid> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".zst")
+        .unwrap_or(name)
+        .strip_suffix(".jsonl")?;
+    if let Some((prefix, suffix)) = stem.rsplit_once('_') {
+        let (index, _) = filename_identity(prefix)?;
+        if index + 36 != prefix.len() {
+            return None;
+        }
+        return uuid::Uuid::parse_str(suffix).ok();
+    }
+    let (index, id) = filename_identity(stem)?;
+    (index + 36 == stem.len()).then_some(id)
+}
+
 pub(crate) fn open(path: &Path) -> io::Result<Box<dyn Read>> {
     let file = File::open(path)?;
     if !is_compressed(path) {

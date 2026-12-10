@@ -410,9 +410,9 @@ describe("ReHome Desktop workflows", () => {
     await screen.findByText(inventory.codex_home);
     await user.click(screen.getByRole("button", { name: "前往导出" }));
     await user.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
-    expect(screen.getByText("找到另一个可能关联的历史片段，暂无法一起导出。请保留原文件。")).toBeVisible();
+    expect(screen.getByText("找到同一会话的历史片段，创建迁移包时会校验并一起保存。")).toBeVisible();
     expect(screen.queryByText("对话依赖形成循环，暂时无法导出。")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
   });
 
   it("allows a conversation-only package without selecting project files", async () => {

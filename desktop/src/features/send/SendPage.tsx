@@ -164,7 +164,6 @@ export default function SendPage({
           );
           if (canonicalIds.has(id.toLowerCase())) {
             linkedHistory.add(id);
-            blocked = true;
             break;
           }
         }
@@ -214,7 +213,7 @@ export default function SendPage({
       inventory.generated_images.every((image) => images.has(image.content_id)),
   );
   const canCreate = Boolean(
-    inventory && hasContent && !busy && !dependencies.cycle && dependencies.linkedHistory.length === 0 && dependencies.missing.length === 0 &&
+    inventory && hasContent && !busy && !dependencies.cycle && dependencies.missing.length === 0 &&
     !inventory.conversations.some((item) =>
       isUnsupportedConversation(item, inventory.unsupported_conversation_paths) && conversations.has(item.task_id)),
   );
@@ -225,9 +224,7 @@ export default function SendPage({
           count: dependencies.missing.length,
           plural: dependencies.missing.length === 1 ? "" : "s",
         })
-      : dependencies.linkedHistory.length > 0
-        ? t("有对话依赖同一会话的历史片段，暂时无法导出。")
-        : null;
+      : null;
 
   function toggle(
     setter: (value: Set<string>) => void,
@@ -703,7 +700,7 @@ export default function SendPage({
           </details>
         </section>
       )}
-      {dependencyBlockReason && (
+      {(dependencyBlockReason || dependencies.linkedHistory.length > 0) && (
         <section id="export-source-dependencies" className="inline-state lineage-notice" aria-label={t("需要一起迁移的原对话")} role="status">
           <strong>{t("需要一起迁移的原对话")}</strong>
           {dependencies.missing.length > 0 && (
@@ -712,7 +709,7 @@ export default function SendPage({
           <ul>
             {dependencies.linkedHistory.map(({ id, title }) => (
               <li key={id}>
-                {title} · <span>{t("找到另一个可能关联的历史片段，暂无法一起导出。请保留原文件。")}</span>
+                {title} · <span>{t("找到同一会话的历史片段，创建迁移包时会校验并一起保存。")}</span>
               </li>
             ))}
             {dependencies.missing.map(({ id, item, hasMatchingRollout }) => (

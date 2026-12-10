@@ -305,7 +305,7 @@ fn apply_bridge_plan_with_lock_token(
         ));
     }
     let mut sessions_written = 0;
-    for session in &plan.sessions {
+    for session in plan.history_segments.iter().chain(&plan.sessions) {
         let operation = required_operation(plan, &session.package_source)?;
         if operation.target != session.target {
             return Err(restore_failed(
@@ -407,6 +407,79 @@ pub(crate) fn apply_file_source_for_transaction(
     let token = transaction_id.to_string();
     let guard = TargetReplacementGuard::acquire(root, operation, Some(&token))?;
     guard.commit_file(operation, source)
+}
+
+pub(crate) fn apply_history_projection(
+    plan: &RestorePlan,
+    operation: &PlannedOperation,
+    prepared: &Path,
+    transaction_id: Uuid,
+    on_applied: impl FnOnce() -> Result<(), RehomeError>,
+) -> Result<(), RehomeError> {
+    ensure_writable_change(operation)?;
+    let root = &plan.target_codex_home;
+    let token = transaction_id.to_string();
+    let guard = TargetReplacementGuard::acquire(root, operation, Some(&token))?;
+    if operation.action == ChangeKind::Add {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = operation.target.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            match fs::symlink_metadata(sidecar) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => {
+                    return Err(restore_failed(
+                        "history database sidecar appeared during import",
+                    ))
+                }
+            }
+        }
+        let name = operation
+            .target
+            .file_name()
+            .ok_or_else(|| restore_failed("history database has no file name"))?;
+        guard
+            .parent
+            .install_file_if_absent(prepared, name)
+            .map_err(|error| {
+                restore_failed(format!("could not install the history database: {error}"))
+            })?;
+        on_applied()?;
+        return guard.parent.sync().map_err(|error| {
+            restore_failed(format!(
+                "could not sync the history database directory: {error}"
+            ))
+        });
+    }
+    reject_hard_linked_sqlite(&operation.target)?;
+    let identity = sqlite_file_identity(&operation.target)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let mut connection =
+        Connection::open_with_flags(&operation.target, flags).map_err(|error| {
+            restore_failed(format!(
+                "could not read the target history database: {error}"
+            ))
+        })?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|error| {
+            restore_failed(format!(
+                "could not configure history database lock: {error}"
+            ))
+        })?;
+    validate_restore_target(root, &operation.target)?;
+    if sqlite_file_identity(&operation.target)? != identity {
+        return Err(restore_failed(
+            "target history database changed while it was being opened",
+        ));
+    }
+    validate_operation_state(operation)?;
+    let result =
+        crate::core::history_projection::merge(&mut connection, prepared, &plan.history_segments);
+    drop(connection);
+    on_applied()?;
+    result
 }
 
 pub(crate) fn validate_restore_target(root: &Path, target: &Path) -> Result<(), RehomeError> {

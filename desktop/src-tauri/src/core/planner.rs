@@ -166,6 +166,13 @@ pub fn build_restore_plan_with_conflict_resolution(
         .collect::<HashSet<_>>();
     let mut planned_ids = HashSet::new();
     let mut mapped_ids = HashMap::<Uuid, Uuid>::new();
+    let linked = package
+        .manifest
+        .history_segments
+        .iter()
+        .map(|segment| (segment.task_id, segment))
+        .collect::<HashMap<_, _>>();
+    let mut history_segments = Vec::new();
     let lineage = package
         .manifest
         .conversations
@@ -179,6 +186,14 @@ pub fn build_restore_plan_with_conflict_resolution(
                 .map(|metadata| crate::core::lineage::required_source(&metadata.fields))
                 .transpose()?
                 .flatten();
+            if linked.contains_key(&conversation.task_id) {
+                if dependency != Some(conversation.task_id) {
+                    return Err(package_invalid(
+                        "linked history does not reference its own source segment",
+                    ));
+                }
+                return Ok((conversation.task_id, None));
+            }
             Ok((conversation.task_id, dependency))
         })
         .collect::<Result<BTreeMap<_, _>, RehomeError>>()?;
@@ -232,6 +247,101 @@ pub fn build_restore_plan_with_conflict_resolution(
                     fields: serde_json::Value::Null,
                 });
         let mut lineage_rewrites = Vec::new();
+        if let Some(segment) = linked.get(&id) {
+            let source = &segment.archive_path;
+            let summary = &verified.planning_payloads[source];
+            let parent = parse_session_metadata(summary)
+                .ok_or_else(|| package_invalid("linked history metadata is missing"))?;
+            if metadata.task_id != id
+                || parent.task_id != id
+                || session_history_mode(summary) != Some("paginated")
+                || crate::core::lineage::required_source(&parent.fields)?.is_some()
+            {
+                return Err(package_invalid(
+                    "linked history source identity or dependency is invalid",
+                ));
+            }
+            let base = metadata
+                .fields
+                .get("history_base")
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| package_invalid("linked history cutoff is missing"))?;
+            if existing_target != original_target {
+                return Err(restore_failed(
+                    "linked conversation conflicts with an existing rollout path",
+                ));
+            }
+            let segment_target = codex_target_path(&target.codex_home, source, target.target_os)?;
+            let mut segment_chat = conversation.clone();
+            segment_chat.archive_path = source.clone();
+            let segment_rewrites = conversation_rewrites(
+                payloads,
+                &verified.planning_payloads,
+                &segment_chat,
+                &package.manifest.projects,
+                &project_targets,
+                None,
+                &segment_target,
+            )?;
+            let segment_payload = verified.session_payload(source)?;
+            let hash = rewritten_content_hash(segment_payload, &segment_rewrites, source)?;
+            let (action, change, previous) = match target_state(&segment_target, target.target_os)?
+            {
+                TargetState::Missing => (SessionAction::Import, ChangeKind::Add, None),
+                TargetState::File(previous) if previous.eq_ignore_ascii_case(&hash) => {
+                    (SessionAction::Skip, ChangeKind::Unchanged, Some(previous))
+                }
+                _ => {
+                    return Err(restore_failed(
+                        "linked history source conflicts with an existing file",
+                    ))
+                }
+            };
+            let from = base["end_byte_offset"].as_u64().expect("validated offset");
+            let to = segment_payload.rewritten_prefix_offset(
+                &segment_rewrites,
+                source,
+                base["end_ordinal_exclusive"]
+                    .as_u64()
+                    .expect("validated ordinal"),
+                from,
+            )?;
+            lineage_rewrites.push(ReferenceRewrite {
+                source_task_id,
+                package_source: conversation.archive_path.clone(),
+                kind: ReferenceRewriteKind::LineageOffset,
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+            for rewrite in segment_rewrites {
+                insert_rewrite(
+                    &mut rewrites,
+                    rewrite.source_task_id,
+                    rewrite.package_source,
+                    rewrite.kind,
+                    rewrite.from,
+                    rewrite.to,
+                );
+            }
+            operations.push(PlannedOperation {
+                package_source: source.clone(),
+                target: segment_target.clone(),
+                expected_previous_hash: previous,
+                action: change,
+                rollback_required: action != SessionAction::Skip,
+            });
+            history_segments.push(PlannedSession {
+                package_source: source.clone(),
+                target: segment_target,
+                source_task_id,
+                target_task_id: id,
+                title: conversation.title.clone(),
+                source_content_hash: segment.content_hash.clone(),
+                expected_final_content_hash: hash,
+                action,
+            });
+            consumed.insert(source.clone());
+        }
         for field in ["forked_from_id", "session_id"] {
             if let Some(from) = metadata
                 .fields
@@ -253,7 +363,11 @@ pub fn build_restore_plan_with_conflict_resolution(
                 }
             }
         }
-        if let Some(base) = metadata.fields.get("history_base").filter(|v| !v.is_null()) {
+        if let Some(base) = metadata
+            .fields
+            .get("history_base")
+            .filter(|v| !v.is_null() && !linked.contains_key(&id))
+        {
             let parent = lineage[&source_task_id].expect("validated history base ID");
             let parent_conversation = by_id[&parent];
             let to = mapped_ids[&parent];
@@ -328,6 +442,11 @@ pub fn build_restore_plan_with_conflict_resolution(
                 base_hash,
                 base_rewrites,
             ),
+            TargetState::File(_) | TargetState::Other if linked.contains_key(&id) => {
+                return Err(restore_failed(
+                    "linked conversation conflicts with an existing file",
+                ));
+            }
             TargetState::File(_) | TargetState::Other => plan_branch_session(
                 package.manifest.package_id,
                 conversation,
@@ -459,6 +578,23 @@ pub fn build_restore_plan_with_conflict_resolution(
         }
     }
 
+    if history_segments
+        .iter()
+        .any(|segment| segment.action != SessionAction::Skip)
+    {
+        let target_path = join_target(
+            &target.codex_home,
+            crate::core::history_projection::DATABASE,
+            target.target_os,
+        )?;
+        let state = target_state(&target_path, target.target_os)?;
+        operations.push(classify_bridge_change(
+            crate::core::history_projection::OPERATION,
+            target_path,
+            state,
+        ));
+    }
+
     for (source, payload) in payloads {
         if consumed.contains(source) || is_package_only_metadata(source) {
             continue;
@@ -511,6 +647,7 @@ pub fn build_restore_plan_with_conflict_resolution(
         projects_root: projects_root.to_path_buf(),
         operations,
         sessions,
+        history_segments,
         reference_rewrites,
         bridge_verification,
         conflict_count,

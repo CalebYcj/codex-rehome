@@ -100,7 +100,16 @@ pub struct PackageManifest {
     pub counts: ContentCounts,
     pub projects: Vec<ProjectEntry>,
     pub conversations: Vec<ConversationEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_segments: Vec<HistorySegment>,
     pub exclusions: ExclusionSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HistorySegment {
+    pub task_id: Uuid,
+    pub archive_path: String,
+    pub content_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -260,6 +269,8 @@ pub struct RestorePlan {
     pub projects_root: PathBuf,
     pub operations: Vec<PlannedOperation>,
     pub sessions: Vec<PlannedSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_segments: Vec<PlannedSession>,
     pub reference_rewrites: Vec<ReferenceRewrite>,
     #[serde(default)]
     pub bridge_verification: BridgeVerificationRequirements,
