@@ -54,9 +54,6 @@ function isSubagent(conversation: ConversationEntry) {
 
 const segmentedRollout =
   /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}[_-]([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
-const canonicalRollout =
-  /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i;
-
 function rolloutBasename(path: string) {
   return path.split(/[\\/]/).at(-1) ?? "";
 }
@@ -127,8 +124,8 @@ export default function SendPage({
     const required = new Set<string>();
     const blockedById = new Map<string, boolean>();
     const blockedSelections: string[] = [];
+    const invalid = new Set<string>();
     const linkedHistory = new Set<string>();
-    let canonicalIds: Set<string> | undefined;
     let cycle: string[] | null = null;
     for (const selected of conversations) {
       const path = new Set<string>();
@@ -154,19 +151,16 @@ export default function SendPage({
           blocked = true;
           break;
         }
-        const source: string | null | undefined = item.classification?.required_source_id;
-        if (source === id && segmentedRollout.test(rolloutBasename(item.archive_path))) {
-          canonicalIds ??= new Set(
-            (inventory?.conversation_paths ?? []).flatMap((file) => {
-              const owner = canonicalRollout.exec(rolloutBasename(file))?.[1];
-              return owner ? [owner.toLowerCase()] : [];
-            }),
-          );
-          if (canonicalIds.has(id.toLowerCase())) {
-            linkedHistory.add(id);
-            break;
-          }
+        if (item.classification?.history_invalid) {
+          invalid.add(id);
+          blocked = true;
+          break;
         }
+        if (item.classification?.linked_segments) {
+          linkedHistory.add(id);
+          break;
+        }
+        const source: string | null | undefined = item.classification?.required_source_id;
         if (source && !conversations.has(source)) required.add(source);
         id = source;
       }
@@ -185,6 +179,7 @@ export default function SendPage({
     }
     return {
       cycle,
+      invalid: [...invalid].map((id) => ({ id, title: byId.get(id)?.title ?? id })),
       linkedHistory: [...linkedHistory].map((id) => ({ id, title: byId.get(id)?.title ?? id })),
       blockedSelections,
       missing: [...required].map((id) => ({ id, item: byId.get(id), hasMatchingRollout: matchedRollouts.has(id) })),
@@ -213,11 +208,13 @@ export default function SendPage({
       inventory.generated_images.every((image) => images.has(image.content_id)),
   );
   const canCreate = Boolean(
-    inventory && hasContent && !busy && !dependencies.cycle && dependencies.missing.length === 0 &&
+    inventory && hasContent && !busy && !dependencies.invalid.length && !dependencies.cycle && dependencies.missing.length === 0 &&
     !inventory.conversations.some((item) =>
       isUnsupportedConversation(item, inventory.unsupported_conversation_paths) && conversations.has(item.task_id)),
   );
-  const dependencyBlockReason = dependencies.cycle
+  const dependencyBlockReason = dependencies.invalid.length
+    ? t("部分对话的历史引用不一致，请取消选择受阻对话后继续。")
+    : dependencies.cycle
     ? t("对话依赖形成循环，暂时无法导出。")
     : dependencies.missing.length > 0
       ? t("还缺 {count} 条原对话，请先查看依赖提示。", {
@@ -707,6 +704,9 @@ export default function SendPage({
             <p>{t("所选分叉对话引用了原对话的历史。请确认下面的内容可以一起带走；未勾选前不会打包。")}</p>
           )}
           <ul>
+            {dependencies.invalid.map(({ id, title }) => (
+              <li key={id}>{title} · {t("历史引用不一致")} ({id})</li>
+            ))}
             {dependencies.linkedHistory.map(({ id, title }) => (
               <li key={id}>
                 {title} · <span>{t("找到同一会话的历史片段，创建迁移包时会校验并一起保存。")}</span>

@@ -392,6 +392,7 @@ fn discovered_conversations(
     let (active_rollout_paths, current_threads) = current_state;
     let index = read_session_index_entries(session_index_path, warnings);
     let mut conversations = Vec::new();
+    let mut segments = BTreeMap::new();
     for path in paths {
         let session = match read_session_metadata_file(path) {
             Ok(Some(session)) => session,
@@ -451,6 +452,23 @@ fn discovered_conversations(
                 continue;
             }
         };
+        if let Some(physical) = super::rollout::physical_id(path) {
+            if !is_compressed_rollout(path) || !path.with_extension("").is_file() {
+                let edge = (
+                    task_id,
+                    session.fields.get("history_mode").and_then(Value::as_str) == Some("paginated"),
+                    super::lineage::required_source(&session.fields).ok(),
+                    session
+                        .fields
+                        .get("history_base")
+                        .is_some_and(|v| !v.is_null()),
+                );
+                segments
+                    .entry(physical)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(edge));
+            }
+        }
         let classification = conversation_classification(&session.fields);
         let indexed_title = metadata_string(metadata, &["title", "thread_name"])
             .or_else(|| metadata_string(&session.fields, &["title", "thread_name"]));
@@ -523,6 +541,36 @@ fn discovered_conversations(
             ),
         );
         selected.extend(candidates);
+    }
+    // A physical ID may name a preceding segment instead of a separate chat.
+    // Only advertise complete same-owner chains; export verifies their bytes.
+    for chat in &mut selected {
+        let Some(class) = chat.classification.as_mut() else {
+            continue;
+        };
+        let Some(mut current) = super::rollout::physical_id(Path::new(&chat.archive_path)) else {
+            continue;
+        };
+        if current == chat.task_id || class.required_source_id.is_none() {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        while seen.insert(current) {
+            let Some(Some((owner, true, Some(parent), has_base))) = segments.get(&current) else {
+                break;
+            };
+            if *owner != chat.task_id {
+                break;
+            }
+            if current == chat.task_id {
+                class.linked_segments = parent.is_none();
+                break;
+            }
+            let (Some(next), true) = (*parent, *has_base) else {
+                break;
+            };
+            current = next;
+        }
     }
     selected.sort_by_key(|conversation| conversation.task_id);
     selected
@@ -607,19 +655,19 @@ fn plain_rollout_path(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn conversation_classification(fields: &Value) -> Option<ConversationClassification> {
+    let source = crate::core::lineage::required_source(fields);
     if metadata_string(fields, &["thread_source"]).as_deref() != Some("subagent")
         && fields.pointer("/source/subagent/thread_spawn").is_none()
-        && crate::core::lineage::required_source(fields)
-            .ok()
-            .flatten()
-            .is_none()
+        && matches!(source, Ok(None))
     {
         return None;
     }
     Some(ConversationClassification {
         fork_only: metadata_string(fields, &["thread_source"]).as_deref() != Some("subagent")
             && fields.pointer("/source/subagent/thread_spawn").is_none(),
-        required_source_id: crate::core::lineage::required_source(fields).ok().flatten(),
+        history_invalid: source.is_err(),
+        linked_segments: false,
+        required_source_id: source.ok().flatten(),
         parent_task_id: metadata_uuid(fields, &["parent_thread_id", "forked_from_id"]),
         agent_path: metadata_string(fields, &["agent_path"]).or_else(|| {
             fields

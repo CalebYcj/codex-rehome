@@ -175,6 +175,13 @@ fn create_package_with_overwrite(
         let conversations = stage_conversations(
             ConversationSelection {
                 paths: &selected_paths,
+                all_paths: &inventory.conversation_paths,
+                linked_ids: inventory
+                    .conversations
+                    .iter()
+                    .filter(|c| c.classification.as_ref().is_some_and(|v| v.linked_segments))
+                    .map(|c| c.task_id)
+                    .collect(),
                 codex_home: &request.codex_home,
                 selected_ids: &request.conversation_ids,
                 index: &index_metadata,
@@ -763,6 +770,8 @@ struct SessionIndexMetadata {
 
 struct ConversationSelection<'a> {
     paths: &'a [PathBuf],
+    all_paths: &'a [PathBuf],
+    linked_ids: HashSet<Uuid>,
     codex_home: &'a Path,
     selected_ids: &'a [Uuid],
     index: &'a SessionIndexMetadata,
@@ -958,9 +967,12 @@ fn stage_conversations(
         // Segmented physical filenames are not canonical rollout names to the
         // native paginated reader. Normalize only the package entry, retaining
         // the timestamp and authenticated session ID without editing the source.
-        let linked_head = fields.get("history_base").is_some_and(|v| !v.is_null())
-            && crate::core::lineage::required_source(&fields)? == Some(task_id)
-            && super::rollout::physical_id(&source).is_some_and(|id| id != task_id);
+        let chain = selection.linked_ids.contains(&task_id)
+            && super::lineage::required_source(&fields)? != Some(task_id);
+        let linked_head = chain
+            || fields.get("history_base").is_some_and(|v| !v.is_null())
+                && crate::core::lineage::required_source(&fields)? == Some(task_id)
+                && super::rollout::physical_id(&source).is_some_and(|id| id != task_id);
         let relative = relative
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -972,7 +984,17 @@ fn stage_conversations(
             .unwrap_or(relative);
         let archive_path = format!("codex/{}", normalize_entry(&relative)?);
         let archive_path = normalize_entry(Path::new(&archive_path))?;
-        let staged_payload = copy_conversation_to_staging(&source, staging_root, &archive_path)?;
+        let staged_payload = if chain {
+            stage_history_chain(
+                task_id,
+                &source,
+                selection.all_paths,
+                staging_root,
+                &archive_path,
+            )?
+        } else {
+            copy_conversation_to_staging(&source, staging_root, &archive_path)?
+        };
         let staged_session = session_identity_from_file(&staging_root.join(&archive_path))?
             .filter(|session| session.task_id == task_id)
             .ok_or_else(|| {
@@ -1019,6 +1041,109 @@ fn stage_conversations(
     conversations.sort_by_key(|conversation| conversation.task_id);
     counts.conversations = conversations.len() as u64;
     Ok(conversations)
+}
+
+// Reduce a chain to the existing schema-2 base + active rollout. Retain
+// event ordinals and session metadata, but consume internal history links.
+// Only inherited prefixes are copied. The canonical root is checked separately
+// by stage_linked_history, exactly as for a two-file conversation.
+fn stage_history_chain(
+    owner: Uuid,
+    active: &Path,
+    paths: &[PathBuf],
+    staging: &Path,
+    archive: &str,
+) -> Result<Payload, RehomeError> {
+    let mut files = BTreeMap::new();
+    for path in paths {
+        if is_compressed_rollout(path) && path.with_extension("").is_file() {
+            continue;
+        }
+        if let Some(id) = super::rollout::physical_id(path) {
+            files
+                .entry(id)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(path));
+        }
+    }
+    let invalid = || package_invalid(format!("invalid or ambiguous history chain for {owner}"));
+    let mut current = super::rollout::physical_id(active).ok_or_else(invalid)?;
+    let mut seen = HashSet::new();
+    let mut chain = Vec::new();
+    let mut limit = None;
+    while current != owner {
+        if !seen.insert(current) {
+            return Err(invalid());
+        }
+        let path = files.get(&current).copied().flatten().ok_or_else(invalid)?;
+        let before = source_fingerprint(path)?;
+        let meta = session_identity_from_file(path)?.ok_or_else(invalid)?;
+        let base = &meta.fields["history_base"];
+        let parent = super::lineage::required_source(&meta.fields)?.ok_or_else(invalid)?;
+        if meta.task_id != owner || !base.is_object() || (chain.is_empty() && path != active) {
+            return Err(invalid());
+        }
+        let start = base["end_ordinal_exclusive"].as_u64().ok_or_else(invalid)?;
+        let bytes = base["end_byte_offset"].as_u64().ok_or_else(invalid)?;
+        chain.push((path, before, start, limit, meta.fields));
+        limit = Some((start, bytes));
+        current = parent;
+    }
+    let mut combined = NamedTempFile::new_in(staging).map_err(io_package_error)?;
+    {
+        let mut out = io::BufWriter::new(combined.as_file_mut());
+        for (index, (path, before, start, limit, fields)) in chain.into_iter().rev().enumerate() {
+            let open = || super::rollout::open(path).map_err(io_package_error);
+            let mut next = start;
+            let mut reader = open()?;
+            if let Some((end, bytes)) = limit {
+                if end <= start || super::session_stream::prefix_offset(open()?, end)? != bytes {
+                    return Err(invalid());
+                }
+                reader = Box::new(reader.take(bytes));
+            }
+            super::session_stream::visit_jsonl(reader, |line, record| {
+                if record["ordinal"].as_u64() != Some(next) {
+                    return Err(invalid());
+                }
+                if next == start {
+                    let header =
+                        super::session::parse_session_metadata(line).ok_or_else(invalid)?;
+                    if record["type"] != "session_meta"
+                        || header.task_id != owner
+                        || header.fields != fields
+                    {
+                        return Err(invalid());
+                    }
+                }
+                if next == start && index != 0 {
+                    let mut header = record.clone();
+                    let payload = header["payload"].as_object_mut().ok_or_else(invalid)?;
+                    for field in [
+                        "history_base",
+                        "forked_from_id",
+                        "forked_from_ordinal_exclusive",
+                    ] {
+                        payload.remove(field);
+                    }
+                    serde_json::to_writer(&mut out, &header).map_err(|_| invalid())?;
+                } else {
+                    out.write_all(line).map_err(io_package_error)?;
+                }
+                out.write_all(b"\n").map_err(io_package_error)?;
+                next = next.checked_add(1).ok_or_else(invalid)?;
+                Ok(())
+            })?;
+            if next == start
+                || limit.is_some_and(|(end, _)| next != end)
+                || before != source_fingerprint(path)?
+            {
+                return Err(invalid());
+            }
+        }
+        out.flush().map_err(io_package_error)?;
+    }
+    copy_source_to_staging(combined.path(), staging, archive)
 }
 
 fn stage_linked_history(

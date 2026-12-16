@@ -361,6 +361,10 @@ describe("ReHome Desktop workflows", () => {
       ...inventory,
       conversations: [
         base, valid, fork("missing-fork", "missing-source"),
+        { ...base, task_id: "bad", title: "冲突对话", classification: {
+          ...valid.classification, history_invalid: true, required_source_id: null,
+        } },
+        fork("blocked-child", "bad"),
         fork("cycle-one", "cycle-two"), fork("cycle-two", "cycle-one"),
         fork("cycle-child", "cycle-one"),
       ],
@@ -370,7 +374,8 @@ describe("ReHome Desktop workflows", () => {
     await user.click(screen.getByRole("button", { name: "前往导出" }));
     await user.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
     expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "取消选择 4 条受阻对话" }));
+    expect(screen.getByText(/冲突对话 · 历史引用不一致/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "取消选择 6 条受阻对话" }));
     await user.click(screen.getByRole("button", { name: "继续" }));
     await user.click(screen.getByRole("button", { name: "选择保存位置并创建" }));
     expect(api.createPackage).toHaveBeenCalledWith(
@@ -382,7 +387,7 @@ describe("ReHome Desktop workflows", () => {
     );
   });
 
-  it("distinguishes a matching same-chat history file from a confirmed cycle", async () => {
+  it("uses verified same-chat segments without selecting physical IDs", async () => {
     const user = userEvent.setup();
     const base = inventory.conversations[0];
     const name = `rollout-2026-12-08T12-00-00-${base.task_id}`;
@@ -398,7 +403,8 @@ describe("ReHome Desktop workflows", () => {
         archive_path: activePath,
         classification: {
           parent_task_id: base.task_id,
-          required_source_id: base.task_id,
+          required_source_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          linked_segments: true,
           fork_only: true,
           agent_path: null,
           agent_nickname: null,

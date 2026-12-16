@@ -429,6 +429,33 @@ fn package_uses_the_sqlite_rollout_path_when_a_thread_has_multiple_rollouts(
 }
 
 #[test]
+fn preflight_identifies_conflicting_fork_without_weakening_export() -> Result<(), Box<dyn Error>> {
+    let fixture = synthetic_codex_fixture()?;
+    let directory = tempfile::tempdir()?;
+    let package = directory.path().join("conflict.rehome");
+    let request = package_request(&fixture, package.clone());
+    let header = serde_json::json!({"type":"session_meta","ordinal":0,"payload":{
+        "id":THREAD_ID,"history_mode":"paginated","forked_from_id":Uuid::new_v4(),
+        "forked_from_ordinal_exclusive":2,
+        "history_base":{"thread_id":Uuid::new_v4(),"end_ordinal_exclusive":2,"end_byte_offset":99}
+    }});
+    fs::write(&fixture.session_path, header.to_string())?;
+    let inventory =
+        rehome_desktop_lib::core::discovery::discover_codex(Some(request.codex_home.clone()))?;
+    assert!(inventory
+        .conversations
+        .iter()
+        .any(|c| c.task_id.to_string() == THREAD_ID
+            && c.classification.as_ref().is_some_and(|v| v.history_invalid)));
+    assert!(create_package(request)
+        .unwrap_err()
+        .message
+        .contains("inconsistent paginated"));
+    assert!(!package.exists());
+    Ok(())
+}
+
+#[test]
 fn archives_linked_same_thread_history_without_creating_an_extra_conversation(
 ) -> Result<(), Box<dyn Error>> {
     let fixture = synthetic_codex_fixture()?;
@@ -485,8 +512,56 @@ fn archives_linked_same_thread_history_without_creating_an_extra_conversation(
     );
     assert_eq!(
         read_zip_entry(&package, &preview.manifest.conversations[0].archive_path)?,
-        fs::read(head)?
+        fs::read(&head)?
     );
+
+    // The next split points at a physical segment, not the logical thread.
+    let mid_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let tail = root.join(format!(
+        "rollout-2026-08-29T00-00-02-{THREAD_ID}_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jsonl"
+    ));
+    let middle = fs::read(&head)?;
+    let cutoff = middle.len();
+    let mut bytes = middle.clone();
+    bytes.extend_from_slice(b"{\"ordinal\":2,\"text\":\"UNINHERITED\"}\n");
+    fs::write(&head, &bytes)?;
+    let mut latest = meta(
+        2,
+        serde_json::json!({"thread_id":mid_id,"end_ordinal_exclusive":2,"end_byte_offset":cutoff}),
+    );
+    fs::write(&tail, format!("{latest}\n"))?;
+    Connection::open(&fixture.state_db_path)?.execute(
+        "UPDATE threads SET rollout_path=?1 WHERE id=?2",
+        params![tail.to_string_lossy(), THREAD_ID],
+    )?;
+    let out = directory.path().join("three.rehome");
+    let request = package_request(&fixture, out.clone());
+    let inventory =
+        rehome_desktop_lib::core::discovery::discover_codex(Some(request.codex_home.clone()))?;
+    assert!(inventory
+        .conversations
+        .iter()
+        .any(|c| c.classification.as_ref().is_some_and(|v| v.linked_segments)));
+    create_package(request)?;
+    let preview = inspect_package(&out)?;
+    assert_eq!(preview.manifest.history_segments.len(), 1);
+    let joined = read_zip_entry(&out, &preview.manifest.conversations[0].archive_path)?;
+    assert!(joined.starts_with(&middle));
+    assert!(!String::from_utf8(joined)?.contains("UNINHERITED"));
+    assert_eq!(fs::read(&head)?, bytes);
+
+    latest["payload"]["history_base"]["end_byte_offset"] = serde_json::json!(cutoff + 1);
+    fs::write(&tail, format!("{latest}\n"))?;
+    let bad = directory.path().join("bad.rehome");
+    assert!(create_package(package_request(&fixture, bad.clone())).is_err());
+    assert!(!bad.exists());
+    latest["payload"]["history_base"]["end_byte_offset"] = serde_json::json!(cutoff);
+    fs::write(&tail, format!("{latest}\n"))?;
+    let mut foreign: Value = serde_json::from_slice(&middle)?;
+    foreign["payload"]["id"] = serde_json::json!(Uuid::new_v4());
+    fs::write(&head, format!("{foreign}\n"))?;
+    assert!(create_package(package_request(&fixture, bad.clone())).is_err());
+    assert!(!bad.exists());
     Ok(())
 }
 
