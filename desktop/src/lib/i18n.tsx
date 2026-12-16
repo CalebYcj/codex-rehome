@@ -28,6 +28,8 @@ const english: Record<string, string> = {
   "对话依赖形成循环，请保留源文件并联系支持。": "The chat dependencies contain a cycle. Keep the source files and contact support.",
   "首组循环的会话 ID": "Conversation IDs in the first cycle",
   "勾选这些原对话": "Select these source chats",
+  "历史引用不一致": "Inconsistent history references",
+  "部分对话的历史引用不一致，请取消选择受阻对话后继续。": "Some history references conflict. Deselect blocked conversations to continue.",
   "取消选择 {count} 条受阻对话": "Deselect blocked conversations ({count})",
   "有 {count} 个压缩会话文件无法读取，暂不能导出。其他内容可正常迁移，请保留源文件。": "Cannot read {count} compressed chat file{plural}; these chats cannot be exported. Other content can still be migrated; keep the original files.",
   "文件无法读取 · 暂不能导出": "Unreadable file · Cannot export",

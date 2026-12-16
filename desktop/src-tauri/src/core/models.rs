@@ -62,6 +62,10 @@ pub struct ConversationClassification {
     pub fork_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_source_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_invalid: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked_segments: bool,
     pub parent_task_id: Option<Uuid>,
     pub agent_path: Option<String>,
     pub agent_nickname: Option<String>,

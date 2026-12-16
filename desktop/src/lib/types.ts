@@ -72,6 +72,8 @@ export interface ConversationEntry {
   archive_path: string;
   classification: {
     fork_only?: boolean;
+    history_invalid?: boolean;
+    linked_segments?: boolean;
     required_source_id?: string | null;
     parent_task_id: string | null;
     agent_path: string | null;
