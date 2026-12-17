@@ -79,9 +79,9 @@ pub fn public_text(snapshot: &SupportSnapshot, locale: Locale) -> String {
         .as_ref()
         .map(|c| format!("projects={}, conversations={}", c.projects, c.conversations))
         .unwrap_or_else(|| "unknown".into());
-    format!("{title}\nReHome: {}\nPlatform: {} / {}\nSource OS: {}\nStage: {}\nError code: {}\nTransaction: {}\nPackage schema: {}\nCounts: {counts}\nCodex version: unknown\nSource ReHome version: unknown\nGuide: {KNOWLEDGE_REVISION}\n\n{}",
+    format!("{title}\nReHome: {}\nPlatform: {} / {}\nSource OS: {}\nStage: {}\nError code: {}\nReason: {}\nTransaction: {}\nPackage schema: {}\nCounts: {counts}\nCodex version: unknown\nSource ReHome version: unknown\nGuide: {KNOWLEDGE_REVISION}\n\n{}",
         safe_version(&snapshot.app_version), std::env::consts::OS, std::env::consts::ARCH,
-        json(&snapshot.source_os), json(&snapshot.stage), json(&snapshot.error_code), json(&snapshot.transaction_status), json(&snapshot.package_schema),
+        json(&snapshot.source_os), json(&snapshot.stage), json(&snapshot.error_code), json(&snapshot.reason).trim_matches('"'), json(&snapshot.transaction_status), json(&snapshot.package_schema),
         if locale.is_zh() { "请在 GitHub 补充操作步骤、预期结果和实际结果。不要附上密钥、聊天正文或完整迁移包。此摘要不代表会话已恢复。" } else { "Add steps, expected and actual results on GitHub. Do not attach credentials, chat contents or the migration package. This summary does not prove chat recovery." })
 }
 
@@ -139,7 +139,7 @@ pub fn codex_text_with_recheck(
     });
     let data = serde_json::json!({
         "user_confirmed_failure": snapshot.user_confirmed_failure,
-        "stage": snapshot.stage, "error_code": snapshot.error_code,
+        "stage": snapshot.stage, "error_code": snapshot.error_code, "reason": snapshot.reason,
         "error_excerpt": snapshot.local_error_excerpt.as_ref().map(|s| truncate(s, 512)),
         "transaction_status": snapshot.transaction_status,
         "diagnostic_file": diagnostic, "local_guide": guide_path,
@@ -175,11 +175,16 @@ pub fn codex_text_with_recheck(
 }
 
 pub fn issue_url(snapshot: &SupportSnapshot, locale: Locale) -> Option<String> {
+    let label = if snapshot.reason == FailureReason::Unknown {
+        json(&snapshot.error_code)
+    } else {
+        json(&snapshot.reason)
+    };
     let title = format!(
         "[ReHome {}] {} / {}",
         safe_version(&snapshot.app_version),
-        json(&snapshot.stage),
-        json(&snapshot.error_code)
+        json(&snapshot.stage).trim_matches('"'),
+        label.trim_matches('"')
     );
     let mut url = tauri::Url::parse(ISSUE_URL).ok()?;
     url.query_pairs_mut()

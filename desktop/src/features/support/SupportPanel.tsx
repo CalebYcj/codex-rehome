@@ -15,11 +15,11 @@ import {
   type RecheckReport,
 } from "../../lib/types";
 
-export default function SupportPanel({ source }: { source: SupportSource }) {
+export default function SupportPanel({ source, deferHelp = false }: { source: SupportSource; deferHelp?: boolean }) {
   const { t, locale } = useI18n();
   const isIncident = source.kind === "incident";
   const sourceKey = isIncident ? source.support_id : source.transaction_id;
-  const [expanded, setExpanded] = useState(isIncident);
+  const [expanded, setExpanded] = useState(isIncident && !deferHelp);
   const [note, setNote] = useState("");
   const [failureConfirmed, setFailureConfirmed] = useState(false);
   const [preview, setPreview] = useState<SupportPreview | null>(null);
@@ -32,15 +32,15 @@ export default function SupportPanel({ source }: { source: SupportSource }) {
   const panelRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (isIncident) panelRef.current?.scrollIntoView?.({ block: "start" });
-  }, [isIncident, sourceKey]);
+    if (isIncident && !deferHelp) panelRef.current?.scrollIntoView?.({ block: "start" });
+  }, [isIncident, sourceKey, deferHelp]);
 
   const previewReady = preview !== null;
   useEffect(() => {
     // The asynchronous draft adds height after the first scroll was clamped.
-    if (isIncident && previewReady)
+    if (isIncident && previewReady && !deferHelp)
       panelRef.current?.scrollIntoView?.({ block: "start" });
-  }, [isIncident, previewReady]);
+  }, [isIncident, previewReady, deferHelp]);
 
   useEffect(() => {
     const current = ++generation.current;
@@ -51,7 +51,7 @@ export default function SupportPanel({ source }: { source: SupportSource }) {
 
     setNote("");
     setFailureConfirmed(false);
-    setExpanded(source.kind === "incident");
+    setExpanded(source.kind === "incident" && !deferHelp);
     setPreview(null);
     setChecks(null);
     setStatus(null);
@@ -81,7 +81,7 @@ export default function SupportPanel({ source }: { source: SupportSource }) {
     return () => {
       if (generation.current === current) generation.current++;
     };
-  }, [source.kind, sourceKey, locale]);
+  }, [source.kind, sourceKey, locale, deferHelp]);
 
   async function action(task: () => Promise<void>) {
     if (busy) return;
@@ -137,7 +137,7 @@ export default function SupportPanel({ source }: { source: SupportSource }) {
       className={`support-panel${isIncident ? " support-panel-incident" : ""}`}
       aria-label={t("故障求助")}
     >
-      {isIncident ? (
+      {isIncident && !deferHelp ? (
         <div className="support-panel-heading">
           <div className="support-heading-copy" aria-live="polite">
             <strong>
@@ -166,7 +166,7 @@ export default function SupportPanel({ source }: { source: SupportSource }) {
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
         >
-          {t("项目或对话找不到、打不开？获取帮助")}
+          {t(isIncident ? (expanded ? "收起" : "查看求助方案") : "项目或对话找不到、打不开？获取帮助")}
         </button>
       )}
 

@@ -24,6 +24,7 @@ import StepBar from "../../components/StepBar";
 import SupportPanel from "../support/SupportPanel";
 import {
   errorMessage,
+  failureReason,
   supportIdFromError,
   registrationIsComplete,
   type CodexInventory,
@@ -95,10 +96,40 @@ export default function ReceivePage({
     Record<string, string>
   >({});
   const requestGeneration = useRef(0);
+  const [retry, setRetry] = useState<"package" | "location" | null>(null);
+
+  function selectionFailure(caught: unknown) {
+    const hints = new Map([
+      ["package_selection_lost", "选包记录已失效，请重新选择原迁移包。"],
+      ["location_selection_lost", "保存位置已失效，请重新选择。"],
+      ["package_changed", "迁移包已发生变化，请重新选择并核对内容。"],
+      ["package_unavailable", "无法读取迁移包，请确认文件还在本机且可以打开。"],
+      ["wrong_package_type", "请选择 ReHome 导出的 .rehome 文件。"],
+      ["unsupported_schema", "当前版本不支持这个包的格式，请检查 ReHome 更新。"],
+      ["archive_unreadable", "无法读取压缩包，请确认文件已传输完整，或从原电脑重新复制。"],
+      ["manifest_invalid", "迁移包缺少有效清单，请从原电脑重新导出。"],
+      ["checksum_mismatch", "迁移包校验未通过，请从原电脑重新复制或导出。"],
+    ]);
+    const reason = failureReason(caught);
+    const hint = hints.get(reason);
+    setSupportId(supportIdFromError(caught));
+    setError(hint ? t(hint) : errorMessage(caught));
+    if (!hint) {
+      if (step === "review") setStep("location");
+      return;
+    }
+    clearRestoreSelection();
+    setLocations(null);
+    const locationOnly = reason === "location_selection_lost" && projectLocationRequired;
+    if (!locationOnly) setPreview(null);
+    setStep(locationOnly ? "location" : "package");
+    setRetry(locationOnly ? "location" : "package");
+  }
 
   async function choosePackage() {
     if (phase !== "idle") return;
     const generation = ++requestGeneration.current;
+    setRetry(null);
     setError(null);
     setSupportId(null);
     setPhase("inspecting");
@@ -123,8 +154,9 @@ export default function ReceivePage({
     } catch (caught) {
       if (generation !== requestGeneration.current) return;
       setPreview(null);
-      setSupportId(supportIdFromError(caught));
-      setError(errorMessage(caught));
+      setLocations(null);
+      clearRestoreSelection();
+      selectionFailure(caught);
     } finally {
       if (generation === requestGeneration.current) setPhase("idle");
       onOperationEnd();
@@ -134,6 +166,7 @@ export default function ReceivePage({
   async function chooseLocations() {
     if (!preview || phase !== "idle") return;
     const generation = ++requestGeneration.current;
+    setRetry(null);
     setError(null);
     setSupportId(null);
     setPhase("selecting");
@@ -147,8 +180,7 @@ export default function ReceivePage({
       }
     } catch (caught) {
       if (generation !== requestGeneration.current) return;
-      setSupportId(supportIdFromError(caught));
-      setError(errorMessage(caught));
+      selectionFailure(caught);
     } finally {
       if (generation === requestGeneration.current) setPhase("idle");
       onOperationEnd();
@@ -158,6 +190,7 @@ export default function ReceivePage({
   async function handlePlan(resolution: FileConflictResolution | null = null) {
     if (!preview || !locations || phase !== "idle") return;
     const generation = ++requestGeneration.current;
+    setRetry(null);
     setError(null);
     setSupportId(null);
     setReport(null);
@@ -178,8 +211,7 @@ export default function ReceivePage({
     } catch (caught) {
       if (generation !== requestGeneration.current) return;
       setPlan(null);
-      setSupportId(supportIdFromError(caught));
-      setError(errorMessage(caught));
+      selectionFailure(caught);
     } finally {
       if (generation === requestGeneration.current) setPhase("idle");
       onOperationEnd();
@@ -300,6 +332,11 @@ export default function ReceivePage({
   );
   function back() {
     if (busy) return;
+    if (retry) {
+      setRetry(null);
+      setError(null);
+      setSupportId(null);
+    }
     if (step === "package") onHome();
     else if (step === "location") setStep("package");
     else if (step === "review") {
@@ -382,9 +419,10 @@ export default function ReceivePage({
               disabled={busy}
             >
               <FolderOpen aria-hidden="true" />
-              {t("选择迁移包")}
+              {t(retry === "package" ? "重新选择迁移包" : "选择迁移包")}
             </button>
           </div>
+          {retry === "package" && <p className="inline-state status-error" role="alert">{error}</p>}
           {preview && (
             <div className="package-summary">
               <div className="summary-row">
@@ -474,11 +512,12 @@ export default function ReceivePage({
                 : t("迁移包不含项目文件，无需选择")
             }
             buttonLabel={
-              projectLocationRequired ? t("选择项目保存位置") : undefined
+              projectLocationRequired ? t(retry === "location" ? "重新选择保存位置" : "选择项目保存位置") : undefined
             }
             onClick={projectLocationRequired ? chooseLocations : undefined}
             disabled={busy}
           />
+            {retry === "location" && <p className="inline-state status-error" role="alert">{error}</p>}
             {projectLocationRequired && (
               <p className="muted">{t(
                 "选择项目的上级文件夹，ReHome 会在其中为各项目建立目录，并更新关联对话的项目路径。导入前请在预览中检查完整目标路径。",
@@ -760,14 +799,14 @@ export default function ReceivePage({
           {t("正在处理，请稍候…")}
         </p>
       )}
-      {error && (
+      {error && !retry && (
         <p className="inline-state status-error page-error" role="alert">
           <XCircle aria-hidden="true" />
           {error}
         </p>
       )}
       {supportId && (
-        <SupportPanel
+        <SupportPanel deferHelp={Boolean(retry)}
           key={supportId}
           source={{ kind: "incident", support_id: supportId }}
         />

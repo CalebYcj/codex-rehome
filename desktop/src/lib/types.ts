@@ -19,6 +19,8 @@ export interface RehomeError {
   code: string;
   message: string;
   support_id?: string;
+  reason?: string;
+  affected_chat_id?: string;
 }
 
 export type SupportSource = { kind: "incident"; support_id: string } | { kind: "transaction"; transaction_id: string };
@@ -35,6 +37,11 @@ export interface RecheckReport {
   omitted_sessions: number;
   checks: Array<{ subject: string; code: string; status: "pass" | "fail" | "unknown" | "not_applicable" }>;
 }
+export function failureReason(error: unknown): string {
+  return typeof error === "object" && error !== null && "reason" in error &&
+    typeof error.reason === "string" ? error.reason : "unknown";
+}
+
 export function supportIdFromError(error: unknown): string | null {
   if (typeof error === "object" && error !== null && "support_id" in error && typeof error.support_id === "string") return error.support_id;
   return null;
