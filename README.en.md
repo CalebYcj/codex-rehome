@@ -1,105 +1,73 @@
-# Codex ReHome
+# <img src="docs/assets/rehome-mark.svg" alt="" width="36" height="36"> Codex ReHome
 
-<img src="docs/assets/rehome-mark.svg" alt="ReHome" width="64" height="64">
+[中文](README.md) · [English](README.en.md) · [![ReHome Desktop](https://img.shields.io/github/v/release/CalebYcj/codex-rehome?label=Desktop)](https://github.com/CalebYcj/codex-rehome/releases/latest)
 
-[中文](README.md) | [English](README.en.md) | [Download ReHome Desktop](https://github.com/CalebYcj/codex-rehome/releases)
+Take your **project files, conversation history and Skills** to a new computer. ReHome Desktop saves the Codex Desktop content you select in one offline `.rehome` file. On the new machine, it restores project folders and reconnects chats to their projects.
 
-Move selected Codex Desktop projects, conversations, Skills, Plugins, and generated artifacts between computers through a local, offline migration package.
+Move from Windows to macOS, macOS to Windows, Windows to Windows or macOS to macOS. You can also back up your work before reinstalling your OS. Each package is a snapshot. The two computers do not sync automatically.
 
-> Arrived from an older “Codex ReHome Skill” video?
->
-> The original workflow asked Codex to run the migration through an Agent Skill. That workflow is now available as **ReHome Desktop** for everyday use. The original Skill remains available for automation and troubleshooting.
+## Download and install
 
-[Download ReHome Desktop](https://github.com/CalebYcj/codex-rehome/releases) · [Open Codex ReHome Skill](https://github.com/CalebYcj/codex-rehome-skill)
+Install ReHome Desktop on both computers. Follow the link for your platform and look for the file ending shown below under **Assets**.
+
+| Computer | Installer |
+| --- | --- |
+| Windows x64 | [Download for Windows](https://github.com/CalebYcj/codex-rehome/releases/latest) · `_x64-setup.exe` |
+| Mac (Apple Silicon or Intel) | [Download for macOS](https://github.com/CalebYcj/codex-rehome/releases/latest) · `_universal.dmg` |
+
+[Installation guide](docs/desktop-install.en.md) · [Release history](https://github.com/CalebYcj/codex-rehome/releases) · [Test coverage and known limitations](docs/validation-status.md)
+
+The app opens in Chinese by default. Choose **English** from the top-right menu. ReHome Core and Codex Bridge are bundled with the app. For agent-assisted migration or batch backups, see the [Codex ReHome Skill](https://github.com/CalebYcj/codex-rehome-skill).
 
 ## Move in three steps
 
-1. **Source computer**: Open ReHome Desktop, choose projects, conversations, and other content, then create a `.rehome` file.
-2. **Transfer**: Move the file privately by cloud drive, messaging, LAN, or external storage.
-3. **Target computer**: Install and sign in to Codex once, then fully quit Codex. Open ReHome Desktop, import the file, confirm the restore, and reopen Codex afterward.
+1. **Export on the old computer.** Save your work and open **Export** in ReHome. **Select the project to include your code.** Expand it to deselect any chats you want to leave behind. Choose any Skills and other content, then save the package outside the project folder.
+2. **Transfer the file.** Copy the `.rehome` file using an external drive or a trusted private channel. Wait for the transfer to finish. The package can contain source code and private chats, so keep it out of public links and repositories.
+3. **Import on the new computer.** Open Codex, sign in once and quit it completely. Choose **Import** in ReHome and open the package. If it includes projects, choose the **parent folder** where ReHome should create their directories. Review the full paths and any conflicts before confirming.
 
-The installer and a migration package are different files. The EXE or DMG installs ReHome Desktop; a `.rehome` file carries selected data between computers.
+**Check your work before deleting anything.** Reopen Codex, find the original project, read an earlier message and send a new one in the same chat. Check that the project files are there too. Keep the package and original data until you have verified the move.
 
-Starting with 0.1.36, Desktop exports preserve modern Codex project names, workspace roots and selected conversations' project membership, restoring them together when the target Codex supports this project model. Nested projects use the deepest matching directory, and grouping uses current database paths. Reimports reuse migrated project identities and preserve target-side name changes. If an existing conversation now belongs to a different project, import stops and preserves that assignment. Older Codex continues using path-based restoration without new database tables. To retain modern project grouping, update Desktop on the source computer and export again: missing grouping metadata cannot be recovered from older packages. This does not update the standalone Skill or change project-file selection and exclusion rules.
+## What moves with you?
 
-Starting with 0.1.34, ReHome discovers and exports Codex `.jsonl.zst` compressed rollouts. Export streams decoded bytes into normal `.jsonl` package entries, preserving the original thread ID, history mode and messages without changing source files. Plain rollouts and older packages remain supported. Corrupt or identity-mismatched rollouts produce explicit errors instead of incomplete successful packages or replacement of existing output. If the source computer has compressed rollouts, update ReHome there and export again.
+| Selection | What ReHome restores |
+| --- | --- |
+| Projects | Project folders and files, including local source code. ReHome updates the working paths for associated chats. |
+| Conversations | Selected history, local indexes and project associations. Selecting only chats leaves source code behind. |
+| Skills, plugins and generated images | Selected local files, including Skills from `.codex/skills` and `.agents/skills`. |
 
-0.1.34 also fixes a false conflict during immediate rollback after importing into a native SQLite WAL database. Genuine external changes after import remain protected. Keep backups on a real conflict; do not manually delete WAL or change the database journal mode.
+Sign in again on the new computer. ReHome excludes cookies, `.env` files, private keys, `.git`, `node_modules` and virtual environments by default. Back up your Git repository separately if you need commit history. You may also need to reinstall dependencies or system tools and reconnect external services.
 
-Starting with 0.1.26, projects with colliding names in one package automatically restore into separate directories with identity suffixes. Conversation paths and project registration use the corresponding directories. This includes case-only and Unicode-equivalent names; unique names retain their original directory names. If an older version reports `multiple package projects map to the same target directory`, update ReHome on the target computer and import the original package again.
+## Common questions
 
-Starting with 0.1.27, ReHome preserves Codex's paginated conversation history mode and can recover that mode from conversation files in older migration packages. This fixes a missing history-mode marker that can cause `list_turns is not supported yet` after import. If a restored chat will not open, update ReHome on the target computer, close Codex, import the original package again, and then reopen Codex.
+**Can I split a large move into batches?**
 
-Starting with 0.1.31, import also maps saved workspace roots, including `runtime_workspace_roots` in later thread-settings snapshots. This prevents stale cross-platform roots from causing `cannot restore workspace root ... path is not absolute`. Selected projects and their subdirectories map to their respective destinations; extra workspace roots not included in the migration are removed from the list rather than assigned guessed locations. Chat messages stay unchanged. Older packages are supported: update ReHome on the target computer, close Codex, and preview/import the original package again. If the existing chat has changed, preserve it and check the newly imported copy.
+Yes. Select the same project each time, choose a different group of chats and import each package into the same parent folder. ReHome skips unchanged project files. If the files account for most of the size, selecting fewer chats may make little difference. Leave room for staging, the package and restore backups.
 
-## What it can move
+**Why does ReHome ask for the original chat?**
 
-You can change project locations during import. In “Project save location”, choose the parent folder on the new computer. ReHome creates a directory for each project and updates associated chat paths. Check the complete target paths in the preview. Arbitrary per-project renaming and individual destination overrides are not currently available. The package must include the project to map its associated chats.
+A fork may still rely on earlier messages stored in its source chat. Choose **Select these source chats** to include them in the same package. Each batch needs its own source chats. If history is missing or inconsistent, use **Deselect blocked conversations** to move the rest first. Keep the originals on the old computer.
 
-Starting with 0.1.33, the full export snapshot normally uses the package's destination filesystem and is cleaned after success or failure. Windows copies access permissions from the local private cache; macOS uses private directory permissions. Saving inside selected source content or on a filesystem without private directory permissions uses the local cache instead. Leave room for both snapshot and package. Selecting a project includes its files, so reducing the number of chats may not significantly reduce size. Full disks now report actual staging and save locations instead of an invalid-package error.
+**What if my selection expires or verification fails?**
 
-- Selected projects and their files
-- Selected conversations and the local indexes needed for Codex to rediscover them
-- Skills (including `.codex/skills` and shared `.agents/skills`), Plugins, and generated images
-- Relevant local state and path mappings for selected content
+Use **Choose package again** for an expired package selection. If only the destination expired, use **Choose destination again**. If verification fails, check that the transfer finished, then copy or export the file again from the old computer.
 
-Project files and conversation history are separate. Selecting a conversation does not automatically include source files. Selecting a project includes its child conversations by default, while still allowing individual conversations to be deselected.
+**What if a project is missing or a chat will not open?**
 
-## Supported scenarios
+Check the project path in the preview and the model provider configured on the new computer. Some Codex versions filter chats by `model_provider`. Open **History** in ReHome to find the import and its help options. Keep the package and backups. Avoid editing the database while Codex is running.
 
-Forked chats may reference their source history instead of storing a full copy. Export lists the source chats that must travel together and includes them only after you explicitly select them. Missing sources and dependency cycles block incomplete exports. Each batch containing a referenced fork must include its required source chats. Missing history cannot be recreated from an incomplete old package; keep the old computer's data and export again.
+<details>
+<summary>Package limits and compatibility</summary>
 
-Codex versions can affect history loading; upgrading every computer to the latest release is not a universal migration requirement. In isolated testing with Codex CLI 0.163.0-alpha.11, directly reading a fork with a fresh history index could return an empty list. Opening its source chat first rebuilt readable history, which remained readable after restart. This limitation is recorded separately; file verification is not a claim that model continuation was verified.
+- ReHome reads plain `.jsonl` and compressed `.jsonl.zst` conversations. Segmented history requires verifiable sources and cutoffs. If an old package lacks history or project associations, export again from the original computer.
+- There is no fixed total size limit for a package, ordinary project file or conversation. Parsing limits are 100,000 archive entries, a 4 MiB manifest, a 64 MiB checksum list, 64 MiB of combined planning summaries and bridge metadata, and 128 MiB per JSON record.
+- Projects with matching names get separate directories under one parent folder. After switching operating systems, you may need to add workspace folders that were left out of the package.
+- ReHome Desktop is in beta. Resuming a chat also depends on the destination Codex version and local setup.
 
-- Windows to Windows
-- Windows to macOS
-- macOS to Windows
-- macOS to macOS
-- Backup and restore around an operating-system reinstall on the same computer
+</details>
 
-ReHome Desktop is currently in beta. See [validation status](docs/validation-status.md) for real-world coverage and known boundaries.
+## Troubleshooting and feedback
 
-## Privacy and system impact
+- **Ask Codex for help.** Open **View help**, review the text and choose **Copy for Codex**. Paste it into a new chat. Sending it shares the text, which may include local paths and error details, with your configured model provider. [Read the recovery guide](docs/support/agent-recovery-guide.en.md).
+- **Report a problem.** Choose **Preview GitHub issue** and review the summary before submitting it on GitHub. It uses predefined failure categories and excludes local paths, raw errors and personal notes. When [filing an issue manually](https://github.com/CalebYcj/codex-rehome/issues/new), redact screenshots and leave out migration packages, chat contents and secrets.
 
-ReHome Desktop keeps migration offline. It requires no additional account, uploads no migration data, installs no system service, adds no autostart entry, and requests no administrator access. At launch it contacts GitHub Releases to check for a newer version. A failed check never blocks migration, and downloading or installing an update requires user confirmation.
-
-Packages exclude login tokens, cookies, `.env` files, private keys, `.git`, `node_modules`, virtual environments, and runtime lock files by default. Never upload a personal `.rehome` file to GitHub, a public post, or a public download link.
-
-## Important limits
-
-This is not official cloud sync and it does not automatically keep two computers synchronized each day. After a cross-platform move, an old conversation can remain useful historical context while its original working-directory handle no longer works. Reopen the restored project, then continue in a new task when needed.
-
-Migration packages, ordinary project files, and complete Codex conversations no longer have a fixed byte-size cap. Project files are copied in chunks; transcript bodies stay in temporary files, and path rewriting and restore verification process one record at a time. Leave enough disk space for the package, temporary files, and restore backups. You can also select chats in batches. For successive batches from one project, keep the project selected in each package and import to the same project destination; unchanged project files are skipped, while changed target files still require conflict handling.
-
-Parser safeguards remain: at most 100,000 archive entries, a 4 MiB manifest, a 64 MiB checksum file, 64 MiB of combined planning summaries and conversation bridge metadata, and a 128 MiB individual session JSON record. These bound parsing allocations, not the package or entire transcript size. An oversized record produces an explicit error; ReHome does not truncate or delete conversation content. Whether the target Codex can open a very large chat still depends on its version and the computer's resources.
-
-Login sessions, browser state, running terminals, unsaved work, and native system dependencies are not fully portable. Different accounts or workspaces may require fresh sign-in or authorization for external services.
-
-If restored conversations are missing from a project, also compare the two computers' `model_provider` identifiers. Some Codex versions filter the default conversation list by the current provider, so restored files, indexes, and project paths alone do not guarantee visibility. ReHome's restore verification does not currently check this provider-based visibility. For `Model provider ... not found`, first confirm that the target computer has the corresponding service configured; configure credentials on the target separately. Keep the original package and local backups, and share versions and a redacted error screenshot for troubleshooting. Do not bulk-edit conversations or the database, or publish configuration files, keys, or migration packages.
-
-## Need the Skill instead?
-
-[Codex ReHome Skill](https://github.com/CalebYcj/codex-rehome-skill) keeps the original Agent workflow, scripts, Red Skill, batch automation, and troubleshooting tools. It is for advanced users; ReHome Desktop is the recommended entry point for routine migration.
-
-## Install and help
-
-After an export, package inspection or import error, the Codex help panel appears automatically with diagnostic text for review. Import results and History also offer **Can't find or open a project or chat? Get help**.
-
-- **Copy for Codex**: preview, then paste into a new Codex chat on this computer. The handoff includes product context, incident locations and safety instructions. No Skill is required; the [Agent recovery guide](docs/support/agent-recovery-guide.en.md) is bundled for offline access.
-- **Report on GitHub**: preview a separately generated public summary, then open GitHub and submit it yourself. No diagnostic file or migration package is automatically uploaded.
-- **Recheck data**: read-only basic file and limited index checks. This does not open the database or repair data; opening and continuing the original chat is a separate verification.
-
-Private diagnostics may contain full paths and error excerpts. Content pasted into Codex is processed by your configured model service; review before sending. The public summary excludes local paths, raw errors and additional notes. Up to 50 reports are stored separately in ReHome's local application data directory; an in-memory summary remains available if saving fails. Missing evidence in older records is explicitly unverified. Do not let a running Codex edit its own conversation database.
-
-Starting with `v0.1.4`, ReHome Desktop can check, verify, and install signed updates inside the app. Users on `v0.1.3` or earlier must install one final release manually. The updater signature prevents tampered update packages; it is separate from paid Apple or Windows publisher signing, so the operating system may still show an unknown-developer warning.
-
-The interface starts in Chinese. Choose `English` from the top-right **More options** menu; ReHome remembers the choice on this device. History, Help, and **Settings & about** are in the same menu. Export and import use focused steps. File checks do not prove that an old chat is usable; open and continue the original chat before confirming the result.
-
-- [Chinese installation guide](docs/desktop-install.md)
-- [English installation guide](docs/desktop-install.en.md)
-- [Validation status](docs/validation-status.md)
-- [Security](SECURITY.md)
-
-## Development and license
-
-ReHome Desktop lives in `desktop/`. ReHome Core and Codex Bridge are bundled with the app; nothing else needs to be installed. Licensed under [MIT](LICENSE).
+ReHome contacts GitHub to check for updates and asks before installation. It does not automatically upload migration data. [Security](SECURITY.md) · [Desktop source](desktop/) · [MIT license](LICENSE)

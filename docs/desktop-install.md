@@ -6,10 +6,10 @@ ReHome Desktop 是 Codex Rehome 的离线桌面版。它把 ReHome Core 和 Code
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/CalebYcj/codex-rehome/releases) 下载与你的电脑对应的文件：
+从 [GitHub Releases](https://github.com/CalebYcj/codex-rehome/releases/latest) 下载与你的电脑对应的文件：
 
-- Windows：`ReHome-Desktop_*_x64-setup.exe`
-- macOS：`ReHome-Desktop_*_universal.dmg`，同时支持 Intel 和 Apple Silicon
+- Windows：`ReHome.Desktop_*_x64-setup.exe`
+- macOS：`ReHome.Desktop_*_universal.dmg`，同时支持 Intel 和 Apple Silicon
 
 安装器和迁移文件不是同一种东西。安装器用于安装 ReHome Desktop；`.rehome` 或旧版 ReHome ZIP 才是两台电脑之间传递的数据包。
 

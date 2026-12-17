@@ -6,10 +6,10 @@ ReHome Desktop is the offline desktop edition of Codex Rehome. ReHome Core and C
 
 ## Download
 
-Download the matching file from [GitHub Releases](https://github.com/CalebYcj/codex-rehome/releases):
+Download the matching file from [GitHub Releases](https://github.com/CalebYcj/codex-rehome/releases/latest):
 
-- Windows: `ReHome-Desktop_*_x64-setup.exe`
-- macOS: `ReHome-Desktop_*_universal.dmg`, for both Intel and Apple Silicon
+- Windows: `ReHome.Desktop_*_x64-setup.exe`
+- macOS: `ReHome.Desktop_*_universal.dmg`, for both Intel and Apple Silicon
 
 An installer and a migration package are different files. The installer installs ReHome Desktop. A `.rehome` file or a legacy ReHome ZIP carries data between computers.
 
