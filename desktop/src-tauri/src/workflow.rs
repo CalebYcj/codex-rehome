@@ -703,10 +703,13 @@ where
     }
     let snapshot = service.refresh(snapshot);
     let id = snapshot.support_id;
+    let reason = snapshot.reason;
     if result.is_err() || snapshot.transaction_id.is_some() {
         service.record(snapshot);
     }
     result.map_err(|error| SupportFailure {
+        affected_chat_id: reason.affected_chat(&error),
+        reason,
         error,
         support_id: id,
     })

@@ -1056,6 +1056,65 @@ describe("ReHome Desktop workflows", () => {
     ).not.toBeChecked();
   });
 
+  it("lets the user skip only the identified history chain", async () => {
+    const user = userEvent.setup();
+    const chat = inventory.conversations[0];
+    api.createPackage.mockRejectedValueOnce({ code: "package_invalid", reason: "history_chain_invalid", affected_chat_id: chat.task_id, message: "chain failed" });
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    await user.click(screen.getByRole("button", { name: "前往导出" }));
+    await user.click(screen.getByRole("checkbox", { name: "全选迁移内容" }));
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await user.click(screen.getByRole("button", { name: "选择保存位置并创建" }));
+    await user.click(await screen.findByRole("button", { name: "取消选择「Desktop workflow」" }));
+    expect(api.createPackage).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await user.click(screen.getByRole("button", { name: "选择保存位置并创建" }));
+    expect(api.createPackage.mock.calls[1][0].conversation_ids).toEqual(inventory.conversations.slice(1).map(c => c.task_id));
+  });
+
+  it("retains the inspected package when only the destination expires", async () => {
+    const user = userEvent.setup();
+    api.buildRestorePlan.mockRejectedValueOnce({ code:"restore_failed", reason:"location_selection_lost", message:"expired" });
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    for (const name of ["前往导入", "选择迁移包", "继续", "选择项目保存位置", "预览导入内容", "重新选择保存位置"]) {
+      await user.click(await screen.findByRole("button", { name }));
+    }
+    expect(api.inspectPackage).toHaveBeenCalledTimes(1);
+    expect(api.selectRestoreDestinations).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "预览导入内容" })).toBeEnabled();
+    expect(api.applyRestore).not.toHaveBeenCalled();
+  });
+
+  it("offers another copy when archive verification fails", async () => {
+    const user = userEvent.setup();
+    api.inspectPackage.mockRejectedValueOnce({ code:"checksum_mismatch", reason:"checksum_mismatch", message:"private-path" });
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    await user.click(screen.getByRole("button", { name: "前往导入" }));
+    await user.click(screen.getByRole("button", { name: "选择迁移包" }));
+    expect(await screen.findByText(/迁移包校验未通过/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "重新选择迁移包" }));
+    expect(await screen.findByText("文件完整性校验通过")).toBeVisible();
+    expect(api.applyRestore).not.toHaveBeenCalled();
+  });
+
+  it("discards an expired selection and never applies a stale plan", async () => {
+    const user = userEvent.setup();
+    api.buildRestorePlan.mockRejectedValueOnce({code:"package_invalid", reason:"package_selection_lost", message:"expired"});
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    for (const name of ["前往导入", "选择迁移包", "继续", "选择项目保存位置", "预览导入内容"]) {
+      await user.click(await screen.findByRole("button", { name }));
+    }
+    api.inspectPackage.mockResolvedValueOnce(null);
+    await user.click(await screen.findByRole("button", { name: "重新选择迁移包" }));
+    expect(api.inspectPackage).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "继续" })).toBeDisabled();
+    expect(api.applyRestore).not.toHaveBeenCalled();
+  });
+
   it("requires a fresh preview and confirmation after a failed restore", async () => {
     const user = userEvent.setup();
     api.applyRestore.mockRejectedValueOnce({

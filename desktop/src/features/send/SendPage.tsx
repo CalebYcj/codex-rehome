@@ -27,6 +27,7 @@ import { useI18n } from "../../lib/i18n";
 import SupportPanel from "../support/SupportPanel";
 import {
   errorMessage,
+  failureReason,
   supportIdFromError,
   type CodexInventory,
   type ConversationEntry,
@@ -86,6 +87,8 @@ export default function SendPage({
   const [exportStage, setExportStage] = useState<ExportStage | "choosing" | null>(null);
   const busy = exportStage !== null;
   const [error, setError] = useState<string | null>(null);
+  const [failedChat, setFailedChat] = useState<string | null>(null);
+  const [historyIssue, setHistoryIssue] = useState(false);
   const [supportId, setSupportId] = useState<string | null>(null);
 
   const projectGroups = useMemo(() => {
@@ -291,10 +294,26 @@ export default function SendPage({
     );
   }
 
+  function skipFailedHistory() {
+    if (!failedChat || !inventory) return;
+    // Other selected forks may depend on this chat. The existing preflight
+    // lists them and requires a separate user decision before export.
+    const next = new Set(conversations);
+    next.delete(failedChat);
+    setConversations(next);
+    setStep("selection");
+    setFailedChat(null);
+    setHistoryIssue(false);
+    setError(null);
+    setSupportId(null);
+  }
+
   async function handleCreate() {
     if (!inventory || !canCreate) return;
     setError(null);
     setSupportId(null);
+    setHistoryIssue(false);
+    setFailedChat(null);
     setExportStage("choosing");
     onOperationStart();
     try {
@@ -314,6 +333,16 @@ export default function SendPage({
     } catch (caught) {
       setSupportId(supportIdFromError(caught));
       const message = errorMessage(caught);
+      const reason = failureReason(caught);
+      if (["history_conflict", "history_chain_invalid", "history_cycle", "history_missing", "conversation_unreadable"].includes(reason)) {
+        setHistoryIssue(true);
+        if (typeof caught === "object" && caught && "affected_chat_id" in caught) {
+          const id = caught.affected_chat_id;
+          if (typeof id === "string" && conversations.has(id)) setFailedChat(id);
+        }
+        setError(t("部分对话的历史无法核对。请保留原文件，可先取消选择受影响的对话。") + "\n" + message);
+        return;
+      }
       if (
         typeof caught === "object" &&
         caught !== null &&
@@ -324,7 +353,7 @@ export default function SendPage({
           "导出空间不足。请检查下方的实际暂存位置和保存位置。勾选项目会带走项目文件，减少对话数量不一定能缩小包；可改存到空间充足、且不在所选项目内的文件夹。\n{message}",
           { message },
         ));
-      } else if (message.includes("source file kept changing while being copied")) {
+      } else if (reason === "source_changing" || message.includes("source file kept changing while being copied")) {
         setError(
           t(
             "有文件在打包过程中仍被修改。请稍等几秒后重试；如果反复出现，请先完全退出 Codex。\n{message}",
@@ -754,8 +783,18 @@ export default function SendPage({
           {error}
         </p>
       )}
+      {failedChat && conversations.has(failedChat) && (
+        <button className="secondary-button" onClick={skipFailedHistory}>
+          {t("取消选择「{title}」", { title: inventory?.conversations.find((c) => c.task_id === failedChat)?.title || failedChat })}
+        </button>
+      )}
+      {historyIssue && step === "review" && (
+        <button className="secondary-button" onClick={() => setStep("selection")}>
+          {t("返回检查对话")}
+        </button>
+      )}
       {supportId && (
-        <SupportPanel
+        <SupportPanel deferHelp={historyIssue}
           key={supportId}
           source={{ kind: "incident", support_id: supportId }}
         />

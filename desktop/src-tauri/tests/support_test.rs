@@ -6,6 +6,93 @@ use std::fs;
 use uuid::Uuid;
 
 #[test]
+fn real_archive_failure_and_local_chat_ids_are_safe_to_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private.rehome");
+    fs::write(&path, b"not a zip").unwrap();
+    let err = rehome_desktop_lib::core::package::inspect_package(&path).unwrap_err();
+    assert_eq!(
+        FailureReason::classify(&err),
+        FailureReason::ArchiveUnreadable
+    );
+    let id = uuid::Uuid::new_v4();
+    let err = RehomeError::new(
+        ErrorCode::PackageInvalid,
+        format!("invalid or ambiguous history chain for {id}"),
+    );
+    let mut snapshot = SupportSnapshot::new(Stage::Export);
+    snapshot.record_error(&err);
+    assert_eq!(snapshot.reason.affected_chat(&err), Some(id));
+    assert!(!render::public_text(&snapshot, Locale::En).contains(&id.to_string()));
+    let mut old = serde_json::to_value(&snapshot).unwrap();
+    old.as_object_mut().unwrap().remove("reason");
+    assert_eq!(
+        serde_json::from_value::<SupportSnapshot>(old.clone())
+            .unwrap()
+            .reason,
+        FailureReason::Unknown
+    );
+    old["reason"] = json!("private-user");
+    assert!(serde_json::from_value::<SupportSnapshot>(old).is_err());
+    for (code, expected) in [
+        (ErrorCode::ChecksumMismatch, FailureReason::ChecksumMismatch),
+        (
+            ErrorCode::UnsupportedSchema,
+            FailureReason::UnsupportedSchema,
+        ),
+        (ErrorCode::DiskSpaceInsufficient, FailureReason::DiskFull),
+    ] {
+        assert_eq!(
+            FailureReason::classify(&RehomeError::new(code, "private-user")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn public_reasons_are_specific_and_never_echo_private_details() {
+    for (message, reason) in [
+        (
+            "package selection expired or was not found",
+            "package_selection_lost",
+        ),
+        ("invalid ZIP container: private-user", "archive_unreadable"),
+        (
+            "inconsistent paginated history_base and fork reference",
+            "history_conflict",
+        ),
+        ("manifest.json is missing", "manifest_invalid"),
+        (
+            "selected package file identity changed after inspection",
+            "package_changed",
+        ),
+        ("untrusted: invalid ZIP container: private-user", "unknown"),
+    ] {
+        let mut snapshot = SupportSnapshot::new(Stage::Inspect);
+        snapshot.record_error(&RehomeError::new(ErrorCode::PackageInvalid, message));
+        snapshot.user_note = Some("private-user".into());
+        for locale in [Locale::ZhCn, Locale::En] {
+            let text = render::public_text(&snapshot, locale);
+            assert!(text.contains(&format!("Reason: {reason}\n")), "{text}");
+            assert!(!text.contains("private-user"));
+            let url = tauri::Url::parse(&render::issue_url(&snapshot, locale).unwrap()).unwrap();
+            let label = if reason == "unknown" {
+                "package_invalid"
+            } else {
+                reason
+            };
+            assert!(url.query_pairs().any(
+                |(key, value)| key == "title" && value.ends_with(&format!("inspect / {label}"))
+            ));
+            assert!(!url.as_str().contains("private-user"));
+            assert!(url
+                .query_pairs()
+                .any(|(key, value)| key == "body" && value == text));
+        }
+    }
+}
+
+#[test]
 #[ignore = "set REHOME_SUPPORT_FIXTURE_ROOT to a new absolute directory for agent acceptance"]
 fn prepare_support_agent_acceptance_fixture() {
     let root = std::path::PathBuf::from(std::env::var_os("REHOME_SUPPORT_FIXTURE_ROOT").unwrap());
