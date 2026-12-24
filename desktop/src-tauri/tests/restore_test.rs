@@ -395,6 +395,8 @@ fn support_survives_restart_and_checks_only_its_real_transaction() -> Result<(),
         observed,
         vec![
             (report.transaction_id, RecoveryStatus::Prepared),
+            (report.transaction_id, RecoveryStatus::Applying),
+            (report.transaction_id, RecoveryStatus::Verifying),
             (report.transaction_id, RecoveryStatus::Committed)
         ]
     );
@@ -458,10 +460,19 @@ fn support_observer_identifies_the_rolled_back_attempt() -> Result<(), Box<dyn E
         })
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::RestoreFailed);
-    assert_eq!(observed.len(), 2);
-    assert_eq!(observed[0].0, observed[1].0);
-    assert_eq!(observed[0].1, RecoveryStatus::Prepared);
-    assert_eq!(observed[1].1, RecoveryStatus::RolledBack);
+    assert!(observed.iter().all(|(id, _)| *id == observed[0].0));
+    assert_eq!(
+        observed
+            .iter()
+            .map(|(_, status)| *status)
+            .collect::<Vec<_>>(),
+        [
+            RecoveryStatus::Prepared,
+            RecoveryStatus::Applying,
+            RecoveryStatus::RollingBack,
+            RecoveryStatus::RolledBack
+        ]
+    );
     assert_eq!(
         transaction_summary(observed[0].0)?.unwrap().status,
         RecoveryStatus::RolledBack

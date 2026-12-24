@@ -637,6 +637,7 @@ pub async fn build_restore_plan(
 pub async fn apply_restore(
     state: State<'_, WorkflowState>,
     selection: ApplyRestoreSelection,
+    progress: Channel<RecoveryStatus>,
 ) -> Result<RestoreReport, SupportFailure> {
     let state = state.inner().clone();
     run_supported(Stage::Apply, state.support.clone(), move |snapshot| {
@@ -659,6 +660,7 @@ pub async fn apply_restore(
             |id, status| {
                 snapshot.transaction_id = Some(id);
                 snapshot.transaction_status = Some(status);
+                let _ = progress.send(status);
             },
         );
         if let Ok(report) = &result {

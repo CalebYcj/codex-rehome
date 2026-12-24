@@ -7,6 +7,7 @@ import type {
   FileConflictResolution,
   PackagePreview,
   RegistrationStatus,
+  RecoveryStatus,
   RestoreOptions,
   RestoreLocationSelection,
   RestorePlan,
@@ -87,8 +88,17 @@ export async function buildRestorePlan(
   return response.plan;
 }
 
-export function applyRestore(planId: string, options: RestoreOptions): Promise<RestoreReport> {
-  return invoke("apply_restore", { selection: { plan_id: planId, ...options } });
+export async function applyRestore(
+  planId: string,
+  options: RestoreOptions,
+  onStage: (stage: RecoveryStatus) => void,
+): Promise<RestoreReport> {
+  const progress = new Channel<RecoveryStatus>(onStage);
+  try {
+    return await invoke("apply_restore", { selection: { plan_id: planId, ...options }, progress });
+  } finally {
+    progress.onmessage = () => {};
+  }
 }
 
 export function listTransactions(): Promise<TransactionHistory> {

@@ -1147,7 +1147,26 @@ describe("ReHome Desktop workflows", () => {
     expect(api.applyRestore).toHaveBeenLastCalledWith(
       "fresh-plan",
       expect.any(Object),
+      expect.any(Function),
     );
+  });
+
+  it("shows restore stages including rollback while the operation is pending", async () => {
+    const user = userEvent.setup();
+    api.applyRestore.mockReturnValueOnce(new Promise(() => {}));
+    render(<App />);
+    await screen.findByText(inventory.codex_home);
+    await openReceive(user);
+    await user.click(screen.getByRole("checkbox", { name: "确认已保存当前 Codex 工作" }));
+    await user.click(screen.getByRole("button", { name: "导入到 Codex" }));
+    expect(await screen.findByText("正在检查迁移包并准备备份…")).toBeVisible();
+    const notify = api.applyRestore.mock.lastCall![2];
+    act(() => notify("applying"));
+    expect(screen.getByText("正在写入文件和会话索引…")).toBeVisible();
+    act(() => notify("verifying"));
+    expect(screen.getByText("正在核对恢复结果和项目登记…")).toBeVisible();
+    act(() => notify("rolling_back"));
+    expect(screen.getByText("导入遇到问题，正在回滚…")).toBeVisible();
   });
 
   it("keeps conversation visibility unverified after successful project registration", async () => {
