@@ -195,6 +195,32 @@ fn codex_home_resolution_has_explicit_precedence() {
 }
 
 #[test]
+fn mixed_project_metadata_keeps_saved_active_roots_only() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join(".codex");
+    let alpha = temp.path().join("alpha");
+    let beta = temp.path().join("beta");
+    let stale = temp.path().join("stale");
+    let unrelated = temp.path().join("unrelated");
+    for dir in [&home, &alpha, &beta, &stale, &unrelated] {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(
+        home.join(".codex-global-state.json"),
+        serde_json::to_vec(&json!({
+            "local-projects": {"a": {"rootPaths": [alpha]}},
+            "electron-saved-workspace-roots": [alpha, beta, stale],
+            "active-workspace-roots": [alpha, beta, unrelated]
+        }))?,
+    )?;
+    let inventory = discover_codex_with_context(Some(home), &DiscoveryContext::default())?;
+    let mut names: Vec<_> = inventory.projects.iter().map(|p| p.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["alpha", "beta"]);
+    Ok(())
+}
+
+#[test]
 fn current_local_projects_are_authoritative_over_historical_thread_roots(
 ) -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;

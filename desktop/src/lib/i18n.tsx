@@ -51,7 +51,15 @@ const english: Record<string, string> = {
   "撤销未完成，请先到迁移记录处理，再重新预览。":
     "Undo did not finish. Check History before previewing again.",
   返回: "Back",
-  "内容较多时可能需要几分钟。": "Larger imports may take a few minutes.",
+  "正在检查迁移包并准备备份…": "Checking the package and preparing a backup…",
+  "备份已就绪，准备写入…": "Backup ready. Preparing to write…",
+  "正在写入文件和会话索引…": "Writing files and conversation indexes…",
+  "正在核对恢复结果和项目登记…": "Checking restored data and project registration…",
+  "正在整理导入结果…": "Preparing import results…",
+  "导入遇到问题，正在回滚…": "Import failed. Rolling back…",
+  "已回滚，正在整理错误信息…": "Rolled back. Preparing error details…",
+  "回滚未完成，正在整理错误信息…": "Rollback incomplete. Preparing error details…",
+  "大包或大量小文件可能耗时较长。": "Large packages or many small files can take longer.",
   "Plugins {plugins} · 生成图片 {images}":
     "Plugins {plugins} · Images {images}",
   "{projects} 个项目 · {conversations} 个对话 · {skills} 个 Skills":

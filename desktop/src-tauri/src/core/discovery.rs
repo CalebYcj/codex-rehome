@@ -1005,6 +1005,24 @@ fn read_global_project_roots(
             }
         }
         if !local_projects.is_empty() {
+            // Mixed Codex state can omit a current workspace from local-projects.
+            // Require both lists so historical roots alone do not become projects.
+            let roots = |key: &str| {
+                value
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+            };
+            let saved: HashSet<_> = roots("electron-saved-workspace-roots")
+                .map(|raw| ProjectPathKey::new(raw, Path::new(raw)))
+                .collect();
+            for raw in roots("active-workspace-roots") {
+                if saved.contains(&ProjectPathKey::new(raw, Path::new(raw))) {
+                    push_unique_path(raw, projects, seen);
+                }
+            }
             return true;
         }
     }
