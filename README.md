@@ -15,6 +15,8 @@
 | Windows x64 | [下载 Windows 版](https://github.com/CalebYcj/codex-rehome/releases/latest) · `_x64-setup.exe` |
 | Mac（Apple Silicon 或 Intel） | [下载 macOS 版](https://github.com/CalebYcj/codex-rehome/releases/latest) · `_universal.dmg` |
 
+**Intel Mac 兼容性提醒（2027 年 1 月 15 日）**：ReHome 的通用安装包仍包含 Intel 版本，但 OpenAI 将结束 Intel Mac 上 ChatGPT 桌面应用、Codex CLI 和 IDE 扩展的官方支持。现有安装预计不会被主动停用，后续兼容性不再有保证。迁移前请保留原机安装和数据。 [OpenAI 官方公告](https://help.openai.com/en/articles/20001756-end-of-intel-mac-support-for-chatgpt-and-codex)。
+
 [安装说明](docs/desktop-install.md) · [版本记录](https://github.com/CalebYcj/codex-rehome/releases) · [验证范围与已知限制](docs/validation-status.md)
 
 桌面版已内置 ReHome Core 和 Codex Bridge，可直接使用。想让 Agent 执行迁移或做批量备份，可以用 [Codex ReHome Skill](https://github.com/CalebYcj/codex-rehome-skill)。

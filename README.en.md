@@ -15,6 +15,8 @@ Install ReHome Desktop on both computers. Follow the link for your platform and 
 | Windows x64 | [Download for Windows](https://github.com/CalebYcj/codex-rehome/releases/latest) · `_x64-setup.exe` |
 | Mac (Apple Silicon or Intel) | [Download for macOS](https://github.com/CalebYcj/codex-rehome/releases/latest) · `_universal.dmg` |
 
+**Intel Mac compatibility (January 15, 2027):** ReHome’s universal installer still includes Intel support. OpenAI is ending official support for the ChatGPT desktop app, Codex CLI and IDE extension on Intel Macs. Existing installations are not scheduled to be disabled, but future compatibility is not guaranteed. Keep the original installation and data until migration is verified. [OpenAI’s notice](https://help.openai.com/en/articles/20001756-end-of-intel-mac-support-for-chatgpt-and-codex).
+
 [Installation guide](docs/desktop-install.en.md) · [Release history](https://github.com/CalebYcj/codex-rehome/releases) · [Test coverage and known limitations](docs/validation-status.md)
 
 The app opens in Chinese by default. Choose **English** from the top-right menu. ReHome Core and Codex Bridge are bundled with the app. For agent-assisted migration or batch backups, see the [Codex ReHome Skill](https://github.com/CalebYcj/codex-rehome-skill).

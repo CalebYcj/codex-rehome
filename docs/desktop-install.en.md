@@ -11,6 +11,8 @@ Download the matching file from [GitHub Releases](https://github.com/CalebYcj/co
 - Windows: `ReHome.Desktop_*_x64-setup.exe`
 - macOS: `ReHome.Desktop_*_universal.dmg`, for both Intel and Apple Silicon
 
+**Intel Mac compatibility (January 15, 2027):** OpenAI will end official support for the ChatGPT desktop app, Codex CLI (including `codex exec`) and IDE extension on Intel Macs. Existing installations are not scheduled to be disabled, but future compatibility and fixes are not guaranteed. This does not mean ReHome’s Intel installer stops working. Keep a working copy of Codex and the original data on the source machine. The destination must have a working Codex installation that can sign in; prefer a supported destination. Verify project files, conversation history and continuation there before removing anything from the source. [OpenAI’s notice](https://help.openai.com/en/articles/20001756-end-of-intel-mac-support-for-chatgpt-and-codex).
+
 An installer and a migration package are different files. The installer installs ReHome Desktop. A `.rehome` file or a legacy ReHome ZIP carries data between computers.
 
 ## Windows

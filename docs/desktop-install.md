@@ -11,6 +11,8 @@ ReHome Desktop 是 Codex Rehome 的离线桌面版。它把 ReHome Core 和 Code
 - Windows：`ReHome.Desktop_*_x64-setup.exe`
 - macOS：`ReHome.Desktop_*_universal.dmg`，同时支持 Intel 和 Apple Silicon
 
+**Intel Mac 兼容性提醒（2027 年 1 月 15 日）**：此日期起，OpenAI 不再为 Intel Mac 上的 ChatGPT 桌面应用、Codex CLI（含 `codex exec`）及 IDE 扩展提供官方支持。现有安装预计不会被主动停用，但后续兼容性与修复不再有保证。这不等于 ReHome 的 Intel 安装包停止工作。迁移时请保留仍可运行的旧机 Codex 和原始数据；目标机需有可正常安装、登录和运行的 Codex。优先选择受支持的目标设备，在目标机确认项目文件、历史对话及续聊均正常后，再考虑清理旧机。 [OpenAI 官方公告](https://help.openai.com/en/articles/20001756-end-of-intel-mac-support-for-chatgpt-and-codex)。
+
 安装器和迁移文件不是同一种东西。安装器用于安装 ReHome Desktop；`.rehome` 或旧版 ReHome ZIP 才是两台电脑之间传递的数据包。
 
 ## Windows
