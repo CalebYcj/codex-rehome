@@ -8,7 +8,7 @@ use crate::core::{
     session::{metadata_string, metadata_uuid, SessionMetadata},
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rusqlite::{backup::Backup, Connection, OpenFlags};
+use rusqlite::{backup::Backup, Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -143,7 +143,12 @@ pub fn discover_codex_with_context(
 
     let mut project_paths = Vec::new();
     let mut seen_projects = HashSet::new();
-    let has_registered_projects = read_global_project_roots(
+    let has_registered_projects = read_sqlite_global_project_roots(
+        &codex_home.join(".codex-global-state.sqlite"),
+        &mut project_paths,
+        &mut seen_projects,
+        &mut warnings,
+    ) || read_global_project_roots(
         &codex_home.join(".codex-global-state.json"),
         &mut project_paths,
         &mut seen_projects,
@@ -963,6 +968,78 @@ fn newest_state_database(codex_home: &Path, warnings: &mut Vec<String>) -> Optio
     candidates.pop().map(|(_, path)| path)
 }
 
+fn read_sqlite_global_project_roots(
+    path: &Path,
+    projects: &mut Vec<PathBuf>,
+    seen: &mut HashSet<ProjectPathKey>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        _ => {
+            warnings.push("Cannot inspect Codex global state SQLite file".to_owned());
+            return false;
+        }
+    }
+
+    match sqlite_local_projects(path) {
+        // An explicit empty registry supersedes stale JSON and historical thread paths.
+        Ok(Some(Value::Object(entries))) if entries.values().all(valid_local_project) => {
+            append_local_project_roots(&entries, projects, seen);
+            return true;
+        }
+        Ok(Some(_)) => {
+            warnings.push("Invalid local-projects in Codex global state SQLite".to_owned())
+        }
+        Ok(None) => {}
+        Err(_) => warnings.push("Could not read Codex global state SQLite".to_owned()),
+    }
+    false
+}
+
+fn valid_local_project(entry: &Value) -> bool {
+    let Some(roots) = entry.get("rootPaths").and_then(Value::as_array) else {
+        return false;
+    };
+    roots.iter().all(|root| {
+        root.as_str().is_some_and(|raw| {
+            Path::new(raw).is_absolute() || looks_like_absolute_windows_path(raw)
+        })
+    })
+}
+
+fn sqlite_local_projects(path: &Path) -> io::Result<Option<Value>> {
+    let snapshot = StateDatabaseSnapshot::create(path)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db =
+        Connection::open_with_flags(snapshot.database_path(), flags).map_err(sqlite_io_error)?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'local-projects'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_io_error)?;
+    raw.map(|text| serde_json::from_str(&text).map_err(io::Error::other))
+        .transpose()
+}
+
+fn append_local_project_roots(
+    entries: &serde_json::Map<String, Value>,
+    projects: &mut Vec<PathBuf>,
+    seen: &mut HashSet<ProjectPathKey>,
+) {
+    for project in entries.values() {
+        if let Some(roots) = project.get("rootPaths").and_then(Value::as_array) {
+            for root in roots.iter().filter_map(Value::as_str) {
+                push_unique_path(root, projects, seen);
+            }
+        }
+    }
+}
+
 fn read_global_project_roots(
     path: &Path,
     projects: &mut Vec<PathBuf>,
@@ -996,14 +1073,7 @@ fn read_global_project_roots(
     };
 
     if let Some(local_projects) = value.get("local-projects").and_then(Value::as_object) {
-        for project in local_projects.values().filter_map(Value::as_object) {
-            let Some(roots) = project.get("rootPaths").and_then(Value::as_array) else {
-                continue;
-            };
-            for root in roots.iter().filter_map(Value::as_str) {
-                push_unique_path(root, projects, seen);
-            }
-        }
+        append_local_project_roots(local_projects, projects, seen);
         if !local_projects.is_empty() {
             return true;
         }
