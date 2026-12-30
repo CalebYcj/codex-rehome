@@ -1,246 +1,3 @@
-#[cfg(test)]
-mod tests {
-    use super::PinnedParent;
-    use std::{ffi::OsStr, fs};
-
-    #[cfg(unix)]
-    #[test]
-    fn pinned_mutations_preserve_literal_backslash_in_unix_names() {
-        let root = tempfile::tempdir().unwrap();
-        let pinned = PinnedParent::open(root.path()).unwrap();
-        pinned
-            .replace_bytes(OsStr::new(r"literal\name"), b"unchanged")
-            .unwrap();
-        assert_eq!(
-            fs::read(root.path().join(r"literal\name")).unwrap(),
-            b"unchanged"
-        );
-        assert!(!root.path().join("literal/name").exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_api_path_normalizes_only_native_separators() {
-        use std::path::Path;
-        for (input, expected) in [
-            (r"C:/用户/test folder", r"\\?\C:\用户\test folder"),
-            (r"C:\用户/test folder", r"\\?\C:\用户\test folder"),
-            (r"//server/share/folder", r"\\?\UNC\server\share\folder"),
-            (r"\\server\share/folder", r"\\?\UNC\server\share\folder"),
-            (r"\\?\C:\already\extended", r"\\?\C:\already\extended"),
-            (r"\\?\C:\literal/slash", r"\\?\C:\literal/slash"),
-            (
-                r"\\?\UNC\server\share\folder",
-                r"\\?\UNC\server\share\folder",
-            ),
-        ] {
-            let actual = super::windows_api_path(Path::new(input));
-            assert_eq!(actual.last(), Some(&0));
-            assert_eq!(
-                String::from_utf16(&actual[..actual.len() - 1]).unwrap(),
-                expected
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_pinned_mutations_support_forward_slash_parent() {
-        use std::{io::Read, path::PathBuf};
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("中文 space").join("long".repeat(55));
-        fs::create_dir_all(&parent).unwrap();
-        let slash_parent = PathBuf::from(parent.to_str().unwrap().replace('\\', "/"));
-        let pinned = PinnedParent::open(&slash_parent).unwrap();
-        pinned
-            .replace_bytes(OsStr::new("target"), b"original")
-            .unwrap();
-        pinned
-            .replace_bytes(OsStr::new("target"), b"replacement")
-            .unwrap();
-        let mut bytes = Vec::new();
-        pinned
-            .open_file(OsStr::new("target"))
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert_eq!(bytes, b"replacement");
-        pinned
-            .rename_child_if_absent(OsStr::new("target"), OsStr::new("renamed"))
-            .unwrap();
-        assert!(pinned.child_exists(OsStr::new("renamed")).unwrap());
-        assert!(pinned
-            .replace_bytes(OsStr::new("../escape"), b"unsafe")
-            .is_err());
-        pinned.remove_file(OsStr::new("renamed")).unwrap();
-        assert!(!parent.join("renamed").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pinned_replace_never_writes_through_a_swapped_parent() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("parent");
-        let parked = root.path().join("parked");
-        let outside = root.path().join("outside");
-        let source = root.path().join("source");
-        fs::create_dir(&parent).unwrap();
-        fs::create_dir(&outside).unwrap();
-        fs::write(parent.join("target"), b"original").unwrap();
-        fs::write(outside.join("target"), b"outside").unwrap();
-        fs::write(&source, b"replacement").unwrap();
-        let pinned = PinnedParent::open(&parent).unwrap();
-
-        let outside_target = swap_parent(&parent, &parked, &outside);
-        let result = pinned.replace_file(&source, OsStr::new("target"));
-
-        assert_eq!(fs::read(outside_target).unwrap(), b"outside");
-        if result.is_ok() {
-            assert_eq!(fs::read(parked.join("target")).unwrap(), b"replacement");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pinned_remove_never_deletes_through_a_swapped_parent() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("parent");
-        let parked = root.path().join("parked");
-        let outside = root.path().join("outside");
-        fs::create_dir(&parent).unwrap();
-        fs::create_dir(&outside).unwrap();
-        fs::write(parent.join("target"), b"original").unwrap();
-        fs::write(outside.join("target"), b"outside").unwrap();
-        let pinned = PinnedParent::open(&parent).unwrap();
-
-        let outside_target = swap_parent(&parent, &parked, &outside);
-        let result = pinned.remove_file(OsStr::new("target"));
-
-        assert_eq!(fs::read(outside_target).unwrap(), b"outside");
-        if result.is_ok() {
-            assert!(!parked.join("target").exists());
-        }
-    }
-
-    #[test]
-    fn pinned_rename_never_replaces_a_concurrent_file() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("parent");
-        fs::create_dir(&parent).unwrap();
-        fs::write(parent.join("target"), b"applied").unwrap();
-        let pinned = PinnedParent::open(&parent).unwrap();
-
-        pinned
-            .rename_child_if_absent(OsStr::new("target"), OsStr::new("quarantine"))
-            .unwrap();
-        fs::write(parent.join("target"), b"concurrent replacement").unwrap();
-        let error = pinned
-            .rename_child_if_absent(OsStr::new("quarantine"), OsStr::new("target"))
-            .unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(
-            fs::read(parent.join("target")).unwrap(),
-            b"concurrent replacement"
-        );
-        assert_eq!(fs::read(parent.join("quarantine")).unwrap(), b"applied");
-    }
-
-    #[test]
-    fn pinned_rename_handles_directories_without_replacing_a_concurrent_child() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("parent");
-        fs::create_dir(&parent).unwrap();
-        fs::create_dir(parent.join("target")).unwrap();
-        fs::write(parent.join("target").join("unknown"), b"keep me").unwrap();
-        let pinned = PinnedParent::open(&parent).unwrap();
-
-        pinned
-            .rename_child_if_absent(OsStr::new("target"), OsStr::new("quarantine"))
-            .unwrap();
-        fs::write(parent.join("target"), b"concurrent replacement").unwrap();
-        let error = pinned
-            .rename_child_if_absent(OsStr::new("quarantine"), OsStr::new("target"))
-            .unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(
-            fs::read(parent.join("target")).unwrap(),
-            b"concurrent replacement"
-        );
-        assert_eq!(
-            fs::read(parent.join("quarantine").join("unknown")).unwrap(),
-            b"keep me"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_pin_blocks_parent_rename_and_swap_during_path_mutations() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("parent");
-        let parked = root.path().join("parked");
-        let outside = root.path().join("outside");
-        let source = root.path().join("source");
-        fs::create_dir(&parent).unwrap();
-        fs::create_dir(&outside).unwrap();
-        fs::write(parent.join("replace"), b"original").unwrap();
-        fs::write(parent.join("remove"), b"original").unwrap();
-        fs::write(outside.join("replace"), b"outside").unwrap();
-        fs::write(outside.join("remove"), b"outside").unwrap();
-        fs::write(&source, b"replacement").unwrap();
-        let pinned = PinnedParent::open(&parent).unwrap();
-
-        assert!(fs::rename(&parent, &parked).is_err());
-        assert!(fs::rename(&outside, &parent).is_err());
-        pinned.replace_file(&source, OsStr::new("replace")).unwrap();
-        pinned.remove_file(OsStr::new("remove")).unwrap();
-
-        assert_eq!(fs::read(parent.join("replace")).unwrap(), b"replacement");
-        assert!(!parent.join("remove").exists());
-        assert_eq!(fs::read(outside.join("replace")).unwrap(), b"outside");
-        assert_eq!(fs::read(outside.join("remove")).unwrap(), b"outside");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_pinned_replace_supports_paths_longer_than_max_path() {
-        let root = tempfile::tempdir().unwrap();
-        let long_component = "a".repeat(170);
-        let parent = root.path().join(long_component);
-        fs::create_dir(&parent).unwrap();
-        let target_name = format!("{}-target.txt", "b".repeat(80));
-        let target = parent.join(&target_name);
-        assert!(target.as_os_str().to_string_lossy().len() > 260);
-        let pinned = PinnedParent::open(&parent).unwrap();
-
-        pinned
-            .replace_bytes(OsStr::new(&target_name), b"long path works")
-            .unwrap();
-
-        assert_eq!(
-            pinned
-                .open_file(OsStr::new(&target_name))
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .len(),
-            15
-        );
-    }
-
-    #[cfg(unix)]
-    fn swap_parent(
-        parent: &std::path::Path,
-        parked: &std::path::Path,
-        outside: &std::path::Path,
-    ) -> std::path::PathBuf {
-        use std::os::unix::fs::symlink;
-        fs::rename(parent, parked).unwrap();
-        symlink(outside, parent).unwrap();
-        outside.join("target")
-    }
-}
 use std::{
     ffi::OsStr,
     fs,
@@ -911,4 +668,248 @@ fn unix_name(name: &OsStr) -> io::Result<std::ffi::CString> {
             "mutation target name contains NUL",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PinnedParent;
+    use std::{ffi::OsStr, fs};
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_mutations_preserve_literal_backslash_in_unix_names() {
+        let root = tempfile::tempdir().unwrap();
+        let pinned = PinnedParent::open(root.path()).unwrap();
+        pinned
+            .replace_bytes(OsStr::new(r"literal\name"), b"unchanged")
+            .unwrap();
+        assert_eq!(
+            fs::read(root.path().join(r"literal\name")).unwrap(),
+            b"unchanged"
+        );
+        assert!(!root.path().join("literal/name").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_api_path_normalizes_only_native_separators() {
+        use std::path::Path;
+        for (input, expected) in [
+            (r"C:/用户/test folder", r"\\?\C:\用户\test folder"),
+            (r"C:\用户/test folder", r"\\?\C:\用户\test folder"),
+            (r"//server/share/folder", r"\\?\UNC\server\share\folder"),
+            (r"\\server\share/folder", r"\\?\UNC\server\share\folder"),
+            (r"\\?\C:\already\extended", r"\\?\C:\already\extended"),
+            (r"\\?\C:\literal/slash", r"\\?\C:\literal/slash"),
+            (
+                r"\\?\UNC\server\share\folder",
+                r"\\?\UNC\server\share\folder",
+            ),
+        ] {
+            let actual = super::windows_api_path(Path::new(input));
+            assert_eq!(actual.last(), Some(&0));
+            assert_eq!(
+                String::from_utf16(&actual[..actual.len() - 1]).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pinned_mutations_support_forward_slash_parent() {
+        use std::{io::Read, path::PathBuf};
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("中文 space").join("long".repeat(55));
+        fs::create_dir_all(&parent).unwrap();
+        let slash_parent = PathBuf::from(parent.to_str().unwrap().replace('\\', "/"));
+        let pinned = PinnedParent::open(&slash_parent).unwrap();
+        pinned
+            .replace_bytes(OsStr::new("target"), b"original")
+            .unwrap();
+        pinned
+            .replace_bytes(OsStr::new("target"), b"replacement")
+            .unwrap();
+        let mut bytes = Vec::new();
+        pinned
+            .open_file(OsStr::new("target"))
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"replacement");
+        pinned
+            .rename_child_if_absent(OsStr::new("target"), OsStr::new("renamed"))
+            .unwrap();
+        assert!(pinned.child_exists(OsStr::new("renamed")).unwrap());
+        assert!(pinned
+            .replace_bytes(OsStr::new("../escape"), b"unsafe")
+            .is_err());
+        pinned.remove_file(OsStr::new("renamed")).unwrap();
+        assert!(!parent.join("renamed").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_replace_never_writes_through_a_swapped_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let parked = root.path().join("parked");
+        let outside = root.path().join("outside");
+        let source = root.path().join("source");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(parent.join("target"), b"original").unwrap();
+        fs::write(outside.join("target"), b"outside").unwrap();
+        fs::write(&source, b"replacement").unwrap();
+        let pinned = PinnedParent::open(&parent).unwrap();
+
+        let outside_target = swap_parent(&parent, &parked, &outside);
+        let result = pinned.replace_file(&source, OsStr::new("target"));
+
+        assert_eq!(fs::read(outside_target).unwrap(), b"outside");
+        if result.is_ok() {
+            assert_eq!(fs::read(parked.join("target")).unwrap(), b"replacement");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_remove_never_deletes_through_a_swapped_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let parked = root.path().join("parked");
+        let outside = root.path().join("outside");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(parent.join("target"), b"original").unwrap();
+        fs::write(outside.join("target"), b"outside").unwrap();
+        let pinned = PinnedParent::open(&parent).unwrap();
+
+        let outside_target = swap_parent(&parent, &parked, &outside);
+        let result = pinned.remove_file(OsStr::new("target"));
+
+        assert_eq!(fs::read(outside_target).unwrap(), b"outside");
+        if result.is_ok() {
+            assert!(!parked.join("target").exists());
+        }
+    }
+
+    #[test]
+    fn pinned_rename_never_replaces_a_concurrent_file() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        fs::create_dir(&parent).unwrap();
+        fs::write(parent.join("target"), b"applied").unwrap();
+        let pinned = PinnedParent::open(&parent).unwrap();
+
+        pinned
+            .rename_child_if_absent(OsStr::new("target"), OsStr::new("quarantine"))
+            .unwrap();
+        fs::write(parent.join("target"), b"concurrent replacement").unwrap();
+        let error = pinned
+            .rename_child_if_absent(OsStr::new("quarantine"), OsStr::new("target"))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read(parent.join("target")).unwrap(),
+            b"concurrent replacement"
+        );
+        assert_eq!(fs::read(parent.join("quarantine")).unwrap(), b"applied");
+    }
+
+    #[test]
+    fn pinned_rename_handles_directories_without_replacing_a_concurrent_child() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(parent.join("target")).unwrap();
+        fs::write(parent.join("target").join("unknown"), b"keep me").unwrap();
+        let pinned = PinnedParent::open(&parent).unwrap();
+
+        pinned
+            .rename_child_if_absent(OsStr::new("target"), OsStr::new("quarantine"))
+            .unwrap();
+        fs::write(parent.join("target"), b"concurrent replacement").unwrap();
+        let error = pinned
+            .rename_child_if_absent(OsStr::new("quarantine"), OsStr::new("target"))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read(parent.join("target")).unwrap(),
+            b"concurrent replacement"
+        );
+        assert_eq!(
+            fs::read(parent.join("quarantine").join("unknown")).unwrap(),
+            b"keep me"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pin_blocks_parent_rename_and_swap_during_path_mutations() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let parked = root.path().join("parked");
+        let outside = root.path().join("outside");
+        let source = root.path().join("source");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(parent.join("replace"), b"original").unwrap();
+        fs::write(parent.join("remove"), b"original").unwrap();
+        fs::write(outside.join("replace"), b"outside").unwrap();
+        fs::write(outside.join("remove"), b"outside").unwrap();
+        fs::write(&source, b"replacement").unwrap();
+        let pinned = PinnedParent::open(&parent).unwrap();
+
+        assert!(fs::rename(&parent, &parked).is_err());
+        assert!(fs::rename(&outside, &parent).is_err());
+        pinned.replace_file(&source, OsStr::new("replace")).unwrap();
+        pinned.remove_file(OsStr::new("remove")).unwrap();
+
+        assert_eq!(fs::read(parent.join("replace")).unwrap(), b"replacement");
+        assert!(!parent.join("remove").exists());
+        assert_eq!(fs::read(outside.join("replace")).unwrap(), b"outside");
+        assert_eq!(fs::read(outside.join("remove")).unwrap(), b"outside");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pinned_replace_supports_paths_longer_than_max_path() {
+        let root = tempfile::tempdir().unwrap();
+        let long_component = "a".repeat(170);
+        let parent = root.path().join(long_component);
+        fs::create_dir(&parent).unwrap();
+        let target_name = format!("{}-target.txt", "b".repeat(80));
+        let target = parent.join(&target_name);
+        assert!(target.as_os_str().to_string_lossy().len() > 260);
+        let pinned = PinnedParent::open(&parent).unwrap();
+
+        pinned
+            .replace_bytes(OsStr::new(&target_name), b"long path works")
+            .unwrap();
+
+        assert_eq!(
+            pinned
+                .open_file(OsStr::new(&target_name))
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            15
+        );
+    }
+
+    #[cfg(unix)]
+    fn swap_parent(
+        parent: &std::path::Path,
+        parked: &std::path::Path,
+        outside: &std::path::Path,
+    ) -> std::path::PathBuf {
+        use std::os::unix::fs::symlink;
+        fs::rename(parent, parked).unwrap();
+        symlink(outside, parent).unwrap();
+        outside.join("target")
+    }
 }

@@ -31,11 +31,23 @@ import {
   type FileConflictResolution,
   type PackagePreview,
   type ProjectRegistration,
+  type RecoveryStatus,
   type RegistrationStatus,
   type RestoreLocationSelection,
   type RestorePlan,
   type RestoreReport,
 } from "../../lib/types";
+
+const restoreMessages: Record<RecoveryStatus | "checking", string> = {
+  checking: "正在检查迁移包并准备备份…",
+  prepared: "备份已就绪，准备写入…",
+  applying: "正在写入文件和会话索引…",
+  verifying: "正在核对恢复结果和项目登记…",
+  committed: "正在整理导入结果…",
+  rolling_back: "导入遇到问题，正在回滚…",
+  rolled_back: "已回滚，正在整理错误信息…",
+  rollback_failed: "回滚未完成，正在整理错误信息…",
+};
 
 interface ReceivePageProps {
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -87,6 +99,7 @@ export default function ReceivePage({
     useState<FileConflictResolution | null>(null);
   const [codexClosed, setCodexClosed] = useState(false);
   const [report, setReport] = useState<RestoreReport | null>(null);
+  const [restoreStage, setRestoreStage] = useState<RecoveryStatus | "checking">("checking");
   const [phase, setPhase] = useState<
     "idle" | "inspecting" | "selecting" | "planning" | "restoring"
   >("idle");
@@ -250,13 +263,14 @@ export default function ReceivePage({
       return;
     setError(null);
     setSupportId(null);
+    setRestoreStage("checking");
     setPhase("restoring");
     onOperationStart();
     try {
       const restored = await applyRestore(plan.plan_id, {
         codex_closed_confirmed: true,
         register_projects: true,
-      });
+      }, setRestoreStage);
       setReport(restored);
       setStep("result");
     } catch (caught) {
@@ -365,8 +379,9 @@ export default function ReceivePage({
         <h1 ref={headingRef} tabIndex={-1}>
           {t("正在恢复你的工作")}
         </h1>
-        <p role="status">{t("请保持 ReHome 打开，完成后再重启 Codex。")}</p>
-        <p className="muted">{t("内容较多时可能需要几分钟。")}</p>
+        <p role="status">{t(restoreMessages[restoreStage])}</p>
+        <p className="muted">{t("大包或大量小文件可能耗时较长。")}</p>
+        <p className="muted">{t("请保持 ReHome 打开，完成后再重启 Codex。")}</p>
       </div>
     );
   return (

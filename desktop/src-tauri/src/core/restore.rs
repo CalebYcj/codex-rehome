@@ -95,34 +95,47 @@ fn apply_server_plan(
     let mut transaction = prepare_transaction(&plan, &options.backup_root)?;
     observer(transaction.journal.transaction_id, RecoveryStatus::Prepared);
 
-    let result = apply_transaction(&plan, &options, &verified, &mut transaction, &mut registrar);
+    let result = apply_transaction(
+        &plan,
+        &options,
+        &verified,
+        &mut transaction,
+        &mut registrar,
+        &mut observer,
+    );
     match result {
         Ok(report) => {
             observer(report.transaction_id, RecoveryStatus::Committed);
             Ok(report)
         }
-        Err(error) => match rollback_prepared(&mut transaction) {
-            Ok(_) => {
-                observer(
-                    transaction.journal.transaction_id,
-                    RecoveryStatus::RolledBack,
-                );
-                Err(error)
+        Err(error) => {
+            observer(
+                transaction.journal.transaction_id,
+                RecoveryStatus::RollingBack,
+            );
+            match rollback_prepared(&mut transaction) {
+                Ok(_) => {
+                    observer(
+                        transaction.journal.transaction_id,
+                        RecoveryStatus::RolledBack,
+                    );
+                    Err(error)
+                }
+                Err(rollback_error) => {
+                    observer(
+                        transaction.journal.transaction_id,
+                        RecoveryStatus::RollbackFailed,
+                    );
+                    Err(RehomeError::new(
+                        ErrorCode::RollbackFailed,
+                        format!(
+                            "restore failed: {}; automatic rollback failed: {}",
+                            error.message, rollback_error.message
+                        ),
+                    ))
+                }
             }
-            Err(rollback_error) => {
-                observer(
-                    transaction.journal.transaction_id,
-                    RecoveryStatus::RollbackFailed,
-                );
-                Err(RehomeError::new(
-                    ErrorCode::RollbackFailed,
-                    format!(
-                        "restore failed: {}; automatic rollback failed: {}",
-                        error.message, rollback_error.message
-                    ),
-                ))
-            }
-        },
+        }
     }
 }
 
@@ -154,8 +167,10 @@ fn apply_transaction(
     verified: &VerifiedPackage,
     transaction: &mut PreparedTransaction,
     registrar: &mut impl FnMut(SourceOs, &Path) -> RegistrationStatus,
+    observer: &mut impl FnMut(Uuid, RecoveryStatus),
 ) -> Result<RestoreReport, RehomeError> {
     update_status(transaction, RecoveryStatus::Applying)?;
+    observer(transaction.journal.transaction_id, RecoveryStatus::Applying);
     let transaction_id = transaction.journal.transaction_id;
     let (mut restored_files, mut restored_bytes) =
         apply_regular_files(plan, verified, transaction)?;
@@ -200,6 +215,7 @@ fn apply_transaction(
     restored_bytes += changed_target_bytes(plan)?;
 
     update_status(transaction, RecoveryStatus::Verifying)?;
+    observer(transaction_id, RecoveryStatus::Verifying);
     let verification = verify_restore(plan, verified);
     // Read-only SQLite verification can create WAL/SHM files after the bridge
     // recorded its applied state. Record those effects on every outcome,
