@@ -1036,3 +1036,83 @@ fn source_containment_rejects_symlinks_escaping_the_selected_root() -> Result<()
     assert!(validate_source_containment(&root, &root.join("link")).is_err());
     Ok(())
 }
+#[test]
+fn scoped_registry_reassigns_orphan_and_respects_removal() -> Result<(), Box<dyn Error>> {
+    let f = synthetic_codex_fixture()?;
+    let home = &f.codex_home;
+    let old = home.join("former");
+    fs::write(
+        home.join(".codex-global-state.json"),
+        json!({"local-projects":{"former":{"rootPaths":[old]}}}).to_string(),
+    )?;
+    let scan = || discover_codex_with_context(Some(home.clone()), &DiscoveryContext::default());
+    assert!(scan()?.conversations[0].project_id.is_none());
+    let db = Connection::open(home.join(".codex-global-state.sqlite"))?;
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE settings(scope TEXT,key TEXT,value TEXT, PRIMARY KEY(scope,key));
+        INSERT INTO settings VALUES('other','local-projects','{}');",
+    )?;
+    assert_eq!(scan()?.project_paths, std::slice::from_ref(&old));
+    let set = |v: &str| {
+        db.execute(
+            "INSERT OR REPLACE INTO settings VALUES('global','local-projects',?1)",
+            [v],
+        )
+    };
+    set(&json!({"active":{"rootPaths":[WINDOWS_CWD,WINDOWS_CWD]}}).to_string())?;
+    let before = snapshot_directory(home)?;
+    let inventory = scan()?;
+    assert_eq!(before, snapshot_directory(home)?);
+    assert_eq!(inventory.project_paths, [PathBuf::from(WINDOWS_CWD)]);
+    assert_eq!(
+        inventory.conversations[0].project_id,
+        Some(inventory.projects[0].project_id)
+    );
+    set("{}")?;
+    let empty = scan()?;
+    assert!(empty.projects.is_empty());
+    assert!(empty.conversations[0].project_id.is_none());
+    for bad in [
+        "[",
+        "null",
+        "[]",
+        r#"{"a":{"rootPaths":[]}}"#,
+        r#"{"a":{"rootPaths":["/x","../bad"]}}"#,
+        r#"{"a":{"rootPaths":["/ok/../escape"]}}"#,
+    ] {
+        set(bad)?;
+        assert_eq!(scan()?.project_paths, std::slice::from_ref(&old));
+    }
+    drop(db);
+    fs::write(home.join(".codex-global-state.sqlite"), b"broken")?;
+    assert_eq!(scan()?.project_paths, [old]);
+    Ok(())
+}
+
+#[test]
+fn linked_global_database_cannot_supply_workspace_paths() -> Result<(), Box<dyn Error>> {
+    let f = synthetic_codex_fixture()?;
+    let outside = f.root.join("outside.db");
+    let db = Connection::open(&outside)?;
+    db.execute_batch(
+        "CREATE TABLE settings(scope,key,value);
+        INSERT INTO settings VALUES('global','local-projects','{}');",
+    )?;
+    drop(db);
+    if let Err(error) =
+        create_file_symlink(&outside, &f.codex_home.join(".codex-global-state.sqlite"))
+    {
+        if windows_symlink_privilege_is_unavailable(&error) {
+            return Ok(());
+        }
+        return Err(error.into());
+    }
+    let result = discover_codex_with_context(Some(f.codex_home), &DiscoveryContext::default())?;
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.contains("SQLite project registry")));
+    assert_eq!(result.project_paths, [PathBuf::from(WINDOWS_CWD)]);
+    Ok(())
+}

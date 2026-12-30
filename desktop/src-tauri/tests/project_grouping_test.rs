@@ -65,15 +65,20 @@ fn seed(home: &Path, roots: &[String], cwds: &[String]) -> Result<Vec<Uuid>, Box
 
 #[test]
 fn independent_projects_four_chats_roundtrip_and_repeat() -> Result<(), Box<dyn Error>> {
-    roundtrip(false)
+    roundtrip(false, false)
 }
 
 #[test]
 fn logical_projects_four_chats_roundtrip_and_repeat() -> Result<(), Box<dyn Error>> {
-    roundtrip(true)
+    roundtrip(true, false)
 }
 
-fn roundtrip(modern: bool) -> Result<(), Box<dyn Error>> {
+#[test]
+fn sqlite_only_projects_four_chats_roundtrip() -> Result<(), Box<dyn Error>> {
+    roundtrip(false, true)
+}
+
+fn roundtrip(modern: bool, scoped: bool) -> Result<(), Box<dyn Error>> {
     let _lock = APPDATA_LOCK.lock().unwrap();
     let f = synthetic_codex_fixture()?;
     fs::remove_file(&f.session_path)?;
@@ -93,6 +98,32 @@ fn roundtrip(modern: bool) -> Result<(), Box<dyn Error>> {
         roots[1].clone(),
     ];
     let ids = seed(&f.codex_home, &roots, &cwds)?;
+    if scoped {
+        fs::write(
+            f.codex_home.join(".codex-global-state.json"),
+            json!({"local-projects":{"old":{"rootPaths":[f.root.join("obsolete")]}}}).to_string(),
+        )?;
+        let before = discover_codex(Some(f.codex_home.clone()))?;
+        assert_eq!(
+            before
+                .conversations
+                .iter()
+                .filter(|c| c.project_id.is_none())
+                .count(),
+            4
+        );
+        let registry = Connection::open(f.codex_home.join(".codex-global-state.sqlite"))?;
+        registry.execute_batch(
+            "CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key))",
+        )?;
+        registry.execute(
+            "INSERT INTO settings VALUES ('global','local-projects',?1)",
+            [
+                json!({"first":{"rootPaths":[roots[0]]},"second":{"rootPaths":[roots[1]]}})
+                    .to_string(),
+            ],
+        )?;
+    }
     let project_schema = "CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,metadata TEXT NOT NULL DEFAULT '{}',position INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);CREATE TABLE project_roots(project_id TEXT NOT NULL,position INTEGER NOT NULL,path TEXT NOT NULL,PRIMARY KEY(project_id,position));";
     if modern {
         let db = Connection::open(&f.state_db_path)?;

@@ -143,12 +143,27 @@ pub fn discover_codex_with_context(
 
     let mut project_paths = Vec::new();
     let mut seen_projects = HashSet::new();
-    let has_registered_projects = read_global_project_roots(
-        &codex_home.join(".codex-global-state.json"),
-        &mut project_paths,
-        &mut seen_projects,
-        &mut warnings,
-    );
+    let registry = match scoped_workspace_paths(&codex_home) {
+        Ok(paths) => paths,
+        Err(_) => {
+            warnings
+                .push("Cannot use Codex SQLite project registry; checking legacy metadata".into());
+            None
+        }
+    };
+    let has_registered_projects = if let Some(roots) = &registry {
+        for root in roots {
+            push_unique_path(root, &mut project_paths, &mut seen_projects);
+        }
+        true
+    } else {
+        read_global_project_roots(
+            &codex_home.join(".codex-global-state.json"),
+            &mut project_paths,
+            &mut seen_projects,
+            &mut warnings,
+        )
+    };
 
     let (sqlite_threads, active_rollout_paths) = state_db_path
         .as_deref()
@@ -177,14 +192,17 @@ pub fn discover_codex_with_context(
             None
         })
         .unwrap_or_default();
-    for metadata in current_threads.values() {
-        if let Some(roots) = metadata
-            .get(crate::core::projects::DESCRIPTOR)
-            .and_then(|p| p.get("workspace_roots"))
-            .and_then(Value::as_array)
-        {
-            for root in roots.iter().filter_map(Value::as_str) {
-                push_unique_path(root, &mut project_paths, &mut seen_projects);
+    // Historical descriptors may still refer to removed workspaces.
+    if registry.is_none() {
+        for metadata in current_threads.values() {
+            if let Some(roots) = metadata
+                .get(crate::core::projects::DESCRIPTOR)
+                .and_then(|p| p.get("workspace_roots"))
+                .and_then(Value::as_array)
+            {
+                for root in roots.iter().filter_map(Value::as_str) {
+                    push_unique_path(root, &mut project_paths, &mut seen_projects);
+                }
             }
         }
     }
@@ -961,6 +979,68 @@ fn newest_state_database(codex_home: &Path, warnings: &mut Vec<String>) -> Optio
     }
     candidates.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
     candidates.pop().map(|(_, path)| path)
+}
+
+// None permits legacy discovery. Some(empty) means Codex explicitly cleared its list.
+fn scoped_workspace_paths(home: &Path) -> io::Result<Option<Vec<String>>> {
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(rename = "rootPaths")]
+        paths: Vec<String>,
+    }
+    let source = home.join(".codex-global-state.sqlite");
+    if matches!(fs::symlink_metadata(&source), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    // Copy validated regular files into a private directory so SQLite never opens
+    // the live registry or creates shared memory next to it.
+    let scratch = tempfile::tempdir()?;
+    let copy = scratch.path().join("registry.db");
+    for _ in 0..3 {
+        if !copy_state_database_once(&source, &copy, scratch.path())? {
+            continue;
+        }
+        let db = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sqlite_io_error)?;
+        let mut query = db
+            .prepare(
+                "SELECT value FROM settings WHERE scope='global' AND key='local-projects' LIMIT 2",
+            )
+            .map_err(sqlite_io_error)?;
+        let mut rows = query.query([]).map_err(sqlite_io_error)?;
+        let Some(row) = rows.next().map_err(sqlite_io_error)? else {
+            return Ok(None);
+        };
+        let raw: String = row.get(0).map_err(sqlite_io_error)?;
+        let entries: BTreeMap<String, Workspace> = serde_json::from_str(&raw)?;
+        if rows.next().map_err(sqlite_io_error)?.is_some()
+            || entries.values().any(|w| w.paths.is_empty())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let roots: Vec<_> = entries.into_values().flat_map(|w| w.paths).collect();
+        for root in &roots {
+            let portable = root.replace('\\', "/");
+            let plain = portable.strip_prefix("//?/").unwrap_or(&portable);
+            if !(Path::new(root).is_absolute() || looks_like_absolute_windows_path(root))
+                || plain.starts_with("//./")
+                || plain.starts_with("//?/")
+                || (portable.starts_with("//?/")
+                    && !looks_like_absolute_windows_path(plain)
+                    && !plain.starts_with("UNC/"))
+                || (plain.starts_with("//")
+                    && plain[2..].split('/').filter(|s| !s.is_empty()).count() < 2)
+                || (plain.len() == 3 && plain.ends_with(":/"))
+                || plain.contains('\0')
+                || plain.split('/').any(|part| part == ".." || part == ".")
+                || plain.trim_matches('/').is_empty()
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        return Ok(Some(roots));
+    }
+    Err(io::ErrorKind::WouldBlock.into())
 }
 
 fn read_global_project_roots(
