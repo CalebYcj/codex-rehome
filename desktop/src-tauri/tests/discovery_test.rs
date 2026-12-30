@@ -543,6 +543,126 @@ fn discovery_uses_sqlite_active_rollout_for_duplicate_thread_files() -> Result<(
     Ok(())
 }
 
+fn write_registry(db: &Connection, value: Option<&str>) -> rusqlite::Result<()> {
+    db.execute(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)",
+        [],
+    )?;
+    if let Some(value) = value {
+        db.execute(
+            "INSERT INTO settings VALUES ('local-projects', ?1)",
+            [value],
+        )?;
+    }
+    Ok(())
+}
+
+fn stale_registry(home: &Path) -> std::io::Result<()> {
+    fs::write(
+        home.join(".codex-global-state.json"),
+        json!({"local-projects": {"old": {"rootPaths": [r"C:\old"]}}}).to_string(),
+    )
+}
+
+#[test]
+fn sqlite_registry_overrides_stale_json_and_groups_by_cwd() -> Result<(), Box<dyn Error>> {
+    let fixture = synthetic_codex_fixture()?;
+    let home = fixture.codex_home;
+    stale_registry(&home)?;
+    let state = Connection::open(fixture.state_db_path)?;
+    state.execute("ALTER TABLE threads ADD COLUMN project_id TEXT", [])?;
+    state.execute(
+        "UPDATE threads SET cwd = ?1",
+        [format!(r"\\?\{WINDOWS_CWD}")],
+    )?;
+    drop(state);
+    let registry =
+        json!({"new": {"rootPaths": [WINDOWS_CWD, "c:/users/olduser/documents/visual"]}});
+    write_registry(
+        &Connection::open(home.join(".codex-global-state.sqlite"))?,
+        Some(&registry.to_string()),
+    )?;
+
+    let inventory = discover_codex_with_context(Some(home), &DiscoveryContext::default())?;
+    assert_eq!(inventory.project_paths, vec![PathBuf::from(WINDOWS_CWD)]);
+    assert_eq!(inventory.conversations.len(), 1);
+    assert_eq!(
+        inventory.conversations[0].project_id,
+        Some(inventory.projects[0].project_id)
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_sqlite_registry_suppresses_stale_json_and_cwd_fallback() -> Result<(), Box<dyn Error>> {
+    let home = synthetic_codex_fixture()?;
+    stale_registry(&home.codex_home)?;
+    write_registry(
+        &Connection::open(home.codex_home.join(".codex-global-state.sqlite"))?,
+        Some("{}"),
+    )?;
+    let inventory =
+        discover_codex_with_context(Some(home.codex_home), &DiscoveryContext::default())?;
+    assert!(inventory.projects.is_empty());
+    assert_eq!(inventory.conversations[0].project_id, None);
+    Ok(())
+}
+
+#[test]
+fn missing_or_invalid_sqlite_registry_falls_back_atomically() -> Result<(), Box<dyn Error>> {
+    let partial = json!({"a":{"rootPaths":[WINDOWS_CWD]}, "b":{"rootPaths":[42]}}).to_string();
+    for value in [
+        None,
+        Some("{"),
+        Some("[]"),
+        Some(partial.as_str()),
+        Some("corrupt"),
+    ] {
+        let fixture = synthetic_codex_fixture()?;
+        let home = fixture.codex_home;
+        stale_registry(&home)?;
+        let path = home.join(".codex-global-state.sqlite");
+        if value == Some("corrupt") {
+            fs::write(path, b"not a sqlite database")?;
+        } else {
+            write_registry(&Connection::open(path)?, value)?;
+        }
+        let inventory = discover_codex_with_context(Some(home), &DiscoveryContext::default())?;
+        assert_eq!(inventory.project_paths, vec![PathBuf::from(r"C:\old")]);
+        if value.is_some() {
+            assert!(inventory
+                .warnings
+                .iter()
+                .any(|w| w.contains("global state SQLite")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sqlite_registry_reads_wal_without_modifying_source_or_requiring_json(
+) -> Result<(), Box<dyn Error>> {
+    let fixture = synthetic_codex_fixture()?;
+    let home = fixture.codex_home;
+    let generator = fixture.root.join("generator.sqlite");
+    let writer = Connection::open(&generator)?;
+    writer.pragma_update(None, "journal_mode", "WAL")?;
+    writer.pragma_update(None, "wal_autocheckpoint", 0)?;
+    let registry = json!({"new":{"rootPaths":[r"C:\new"]}});
+    write_registry(&writer, Some(&registry.to_string()))?;
+    let path = home.join(".codex-global-state.sqlite");
+    fs::copy(&generator, &path)?;
+    fs::copy(
+        sqlite_sidecar(&generator, "-wal"),
+        sqlite_sidecar(&path, "-wal"),
+    )?;
+    let before = snapshot_directory(&home)?;
+    let inventory = discover_codex_with_context(Some(home.clone()), &DiscoveryContext::default())?;
+    assert_eq!(inventory.project_paths, vec![PathBuf::from(r"C:\new")]);
+    assert_eq!(snapshot_directory(&home)?, before);
+    Ok(())
+}
+
 #[test]
 fn discovery_combines_global_state_and_sqlite_roots_in_stable_order() -> Result<(), Box<dyn Error>>
 {
